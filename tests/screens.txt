@@ -1,0 +1,44 @@
+# Kochekche: every screen, for comparing with UI_SPEC.md.
+#   ./build.sh --host && app/build/host/kochekche_host tests/screens.txt shots
+splashshot 1-splash.png
+wait 1700
+expect screen 1
+key 7 down 100
+wait 300
+shot 2-play.png
+key 7 up
+turn K4 35 20
+wait 100
+shot 4-morph.png
+expect morph 35
+wait 1300
+expect screen 1
+shot 2-play-morph35.png
+tap HOME
+wait 50
+shot 3-browser.png
+turn K1 3
+wait 50
+shot 3-browser-row4.png
+turn K1 5
+expect inst 8
+tap HOME
+wait 50
+shot 5-kit.png
+key 9 down 100
+wait 20
+shot 5-kit-hit.png
+key 9 up
+turn K2 10 20
+wait 50
+shot 5-kit-decay.png
+turn K4 60 10
+wait 50
+shot 4-morph-kit.png
+wait 1300
+turn PRESET -6 40
+wait 50
+shot 2-play-kanun.png
+tap EDIT
+wait 50
+shot 4-morph-pinned.png

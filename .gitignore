@@ -1,0 +1,8 @@
+app/build/
+app/web/
+.venv/
+_tpl/
+sounds/
+shots/
+tools/lab/fmlab
+__pycache__/

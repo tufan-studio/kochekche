@@ -1,0 +1,17 @@
+# Kochekche: build settings (fm1-base tools/build.py)
+name = "KOCHEKCHE"
+id_prefix = "FM-1_43"          # package identity: dev FM-1_4300, releases FM-1_43XXYYZZ (1943)
+usb_manufacturer = "Kochekche"
+usb_product = "KOCHEKCHE FM-1"
+o2 = ["dsp/kvoice.c"]          # the voice layer and the FM6 engine at -O2
+include = ["gen", "dsp"]
+words = "words.tsv"
+ble = false                    # Phase 1: no Bluetooth (JieLi's stack would need the whole AC79 SDK)
+companion = false
+licence = "GPL-3.0-only"
+tagline = "Halk and Orkestra: Turkish folk instruments and their orchestral translations"
+credits = "Built on fm1-base (MPL-2.0), felucca-bsp (MPL-2.0) and Felucca's FM6 engine (msfa, Apache-2.0)."
+author = "Kochekche"
+description = "Eight Turkish folk instruments and a percussion kit, each with an orchestral translation, morphed live on the FM engine."
+tags = ["synth"]
+usb_serial = true              # a serial number from the chip: macOS then names the port by usb_product, not by what it saw there before

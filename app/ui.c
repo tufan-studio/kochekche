@@ -1,0 +1,468 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Kochekche: the screens (UI_SPEC.md), drawn on the FM-1's 240 x 240 RGB565 display.
+ *
+ * The mockups are 480 x 270; the display is square. Horizontal measures are halved; the vertical ones are spread
+ * over the taller screen (about 0.85 to 0.9 of the mockup), keeping the order and hierarchy of every screen.
+ * Borders are 1 px; the selection outline and a hit pad's border stay 2 px, as they carry state.
+ * Fonts: Silkscreen (pixel caps) at 8 / 16 / 24 / 32 px, VT323 at 16 / 20 px and condensed (app/gen/kfont.h).
+ *
+ * Each screen is a set of regions. A region is drawn whole into the canvas and sent to the panel; only regions
+ * marked dirty are drawn, from the main loop. The audio runs in its interrupt and never waits for the screen.
+ * Part of app.c's unity build: the platform's canvas (gfx.c: cv_*, lcd_*) and app.c's state are in scope. */
+#include "gen/kfont.h"
+#include "gen/kui.h"
+
+/* ------------------------------------------------------------------------------- colour tokens --- */
+#define K_GROUND RGB(0x2A, 0x1A, 0x0E)
+#define K_PANEL RGB(0x3D, 0x27, 0x15)
+#define K_LINE RGB(0x6B, 0x46, 0x26)
+#define K_SELECTED RGB(0x4B, 0x30, 0x1A)
+#define K_TEXT RGB(0xF3, 0xE3, 0xB5)
+#define K_DIM RGB(0xC9, 0xA4, 0x6A)
+#define K_HALK RGB(0xF5, 0x84, 0x3F)
+#define K_ORKESTRA RGB(0xF2, 0xB6, 0x32)
+#define K_STRIPE_BROWN RGB(0x8B, 0x4A, 0x1F)
+
+/* --------------------------------------------------------------------------------- primitives --- */
+static uint16_t mix565(uint16_t a, uint16_t b, uint32_t t)   /* a .. b at t/255 */
+{
+    uint32_t r = ((a >> 11) * (255u - t) + (b >> 11) * t + 127u) / 255u;
+    uint32_t g = (((a >> 5) & 63u) * (255u - t) + ((b >> 5) & 63u) * t + 127u) / 255u;
+    uint32_t bl = ((a & 31u) * (255u - t) + (b & 31u) * t + 127u) / 255u;
+    return (uint16_t)(r << 11 | g << 5 | bl);
+}
+
+/* the gradient halk -> orkestra at t/255, worked out in 8-bit colour as the spec gives it */
+static uint16_t grad(uint32_t t)
+{
+    uint32_t r = (0xF5u * (255u - t) + 0xF2u * t + 127u) / 255u;
+    uint32_t g = (0x84u * (255u - t) + 0xB6u * t + 127u) / 255u;
+    uint32_t b = (0x3Fu * (255u - t) + 0x32u * t + 127u) / 255u;
+    return RGB(r, g, b);
+}
+
+/* a pixel of colour c, alpha al (0..15), over what the canvas holds */
+static void kpx(int32_t x, int32_t y, uint16_t c, uint32_t al)
+{
+    uint16_t *p;
+    if (!al)
+        return;
+    y += cv_oy;
+    if ((uint32_t)x >= cv_w || y < cv_y0 || y >= cv_y1)
+        return;
+    p = &cv_px[(uint32_t)y * cv_w + (uint32_t)x];
+    *p = swap16(al >= 15u ? c : mix565(swap16(*p), c, al * 17u));
+}
+
+static int32_t kw(const kfont_t *f, const char *s)                /* text width */
+{
+    int32_t w = 0;
+    for (; *s; s++)
+        if ((uint8_t)*s >= f->first && (uint8_t)*s <= f->last)
+            w += f->g[(uint8_t)*s - f->first].adv;
+    return w;
+}
+
+/* text with its capitals' top at y; returns the pen's x after it */
+static int32_t kt(int32_t x, int32_t y, const kfont_t *f, const char *s, uint16_t c)
+{
+    int32_t top = y - (f->asc - f->cap);
+    for (; *s; s++) {
+        const kglyph_t *g;
+        const uint8_t *d;
+        uint32_t gx, gy, rb;
+        if ((uint8_t)*s < f->first || (uint8_t)*s > f->last)
+            continue;
+        g = &f->g[(uint8_t)*s - f->first];
+        d = f->d + g->off;
+        rb = (g->w + 1u) >> 1;
+        for (gy = 0; gy < g->h; gy++)
+            for (gx = 0; gx < g->w; gx++) {
+                uint32_t b = d[gy * rb + (gx >> 1)];
+                kpx(x + g->x + (int32_t)gx, top + g->y + (int32_t)gy, c, gx & 1u ? b & 15u : b >> 4);
+            }
+        x += g->adv;
+    }
+    return x;
+}
+static void kt_r(int32_t xr, int32_t y, const kfont_t *f, const char *s, uint16_t c) { kt(xr - kw(f, s), y, f, s, c); }
+static void kt_c(int32_t xc, int32_t y, const kfont_t *f, const char *s, uint16_t c) { kt(xc - kw(f, s) / 2, y, f, s, c); }
+
+/* the values face that fits w: VT20 / VT16, else condensed */
+static const kfont_t *fit(const char *s, int32_t w, int big)
+{
+    if (big && kw(&VT20, s) <= w)
+        return &VT20;
+    return kw(&VT16, s) <= w ? &VT16 : &VTC;
+}
+
+static void outline(int32_t x, int32_t y, int32_t w, int32_t h, int32_t t, uint16_t c)
+{
+    cv_rect(x, y, w, t, c);
+    cv_rect(x, y + h - t, w, t, c);
+    cv_rect(x, y, t, h, c);
+    cv_rect(x + w - t, y, t, h, c);
+}
+
+static void box(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t fill, uint16_t border, int32_t t)
+{
+    cv_rect(x, y, w, h, fill);
+    outline(x, y, w, h, t, border);
+}
+
+/* the knob gauge (UI_SPEC.md): the 270 degree arc, idle in line colour, the value in col; the value's number in it */
+static void gauge(int32_t x, int32_t y, int32_t v, uint16_t col, const char *num)
+{
+    uint32_t i, thr = (uint32_t)(v < 0 ? 0 : v > 100 ? 100 : v) * 256u / 100u;
+    for (i = 0; i < KG_SIZE * KG_SIZE; i++) {
+        uint32_t e = KG_LUT[i], cov = e & 15u;
+        if (cov)
+            kpx(x + (int32_t)(i % KG_SIZE), y + (int32_t)(i / KG_SIZE), (e >> 4) < thr ? col : K_LINE, cov);
+    }
+    kt_c(x + KG_SIZE / 2, y + KG_SIZE / 2 - 5, &VT16, num, K_TEXT);
+}
+
+/* the 8-point star: two squares, one turned 45 degrees, and a small square in the middle (UI_SPEC.md logo mark) */
+static void logo(int32_t cx, int32_t cy, int32_t side)
+{
+    int32_t h = side / 2, d = side * 707 / 1000;           /* the turned square's half-diagonal */
+    int32_t k;
+    outline(cx - h, cy - h, side, side, 1, K_HALK);
+    for (k = 0; k < 2; k++) {                               /* (2 px thick: a 1 px diagonal looks thin) */
+        cv_line(cx, cy - d - k, cx + d + k, cy, K_ORKESTRA);
+        cv_line(cx + d + k, cy, cx, cy + d + k, K_ORKESTRA);
+        cv_line(cx, cy + d + k, cx - d - k, cy, K_ORKESTRA);
+        cv_line(cx - d - k, cy, cx, cy - d - k, K_ORKESTRA);
+    }
+    cv_rect(cx - 2, cy - 2, 5, 5, K_TEXT);
+}
+
+static void stripe(void)                 /* the 80s TV stripe, the top 6 px of every screen */
+{
+    lcd_fill(0, 0, 240, 2, K_ORKESTRA);
+    lcd_fill(0, 2, 240, 2, K_HALK);
+    lcd_fill(0, 4, 240, 2, K_STRIPE_BROWN);
+}
+
+/* the few string helpers the UI needs (the device has no string.h) */
+static const char *k_strchr(const char *s, char c)
+{
+    for (; *s; s++)
+        if (*s == c)
+            return s;
+    return 0;
+}
+static int k_streq(const char *a, const char *b)
+{
+    while (*a && *a == *b)
+        a++, b++;
+    return *a == *b;
+}
+
+static void num_text(char *b, int32_t v, int digits)     /* v as text, zero-padded to digits */
+{
+    char t[12];
+    int n = 0, neg = v < 0;
+    uint32_t u = (uint32_t)(neg ? -v : v);
+    do
+        t[n++] = (char)('0' + u % 10u);
+    while ((u /= 10u) && n < 11);
+    while (n < digits)
+        t[n++] = '0';
+    if (neg)
+        *b++ = '-';
+    while (n)
+        *b++ = t[--n];
+    *b = 0;
+}
+
+static void cat(char *d, const char *s)
+{
+    while (*d)
+        d++;
+    while (*s)
+        *d++ = *s++;
+    *d = 0;
+}
+
+/* ----------------------------------------------------------------------------- shared regions --- */
+#define HDR_Y 6
+#define HDR_H 22
+#define FTR_Y 218
+
+/* the header bar: label (pixel caps, dim) left; the status right, drawn by status() into the canvas */
+static void header(const char *label, void (*status)(void))
+{
+    cv_begin(240, HDR_H, K_PANEL);
+    cv_rect(0, HDR_H - 1, 240, 1, K_LINE);
+    kt(8, 8, &PX8, label, K_DIM);
+    if (status)
+        status();
+    cv_blit(0, HDR_Y);
+}
+
+/* the footer hints, spread evenly */
+static void footer(const char *const *hint, uint32_t n)
+{
+    int32_t total = 0, x = 8, gap;
+    uint32_t i;
+    const kfont_t *f = &VT16;
+    for (i = 0; i < n; i++)
+        total += kw(f, hint[i]);
+    if (total > 224 - 6 * (int32_t)(n - 1)) {
+        f = &VTC;
+        for (total = 0, i = 0; i < n; i++)
+            total += kw(f, hint[i]);
+    }
+    gap = n > 1 ? (224 - total) / (int32_t)(n - 1) : 0;
+    cv_begin(240, 240 - FTR_Y, K_GROUND);
+    cv_rect(0, 0, 240, 1, K_LINE);
+    for (i = 0; i < n; i++) {
+        kt(x, 7, f, hint[i], K_DIM);
+        x += kw(f, hint[i]) + gap;
+    }
+    cv_blit(0, FTR_Y);
+}
+
+/* --------------------------------------------------------------------------------- the splash --- */
+void app_splash(void)
+{
+    static const char LINE[] = "1943 - for Ulvi Cemal Erkin";
+    int32_t w, x;
+    lcd_fill(0, 0, 240, 240, K_GROUND);
+    stripe();
+    cv_begin(240, 136, K_GROUND);                           /* rows 30 .. 165 */
+    logo(120, 30, 22);
+    kt_c(120, 62, &PX24, "KOCHEKCHE", K_TEXT);
+    w = kw(&VT16, "HALK") + 8 + 44 + 8 + kw(&VT16, "ORKESTRA");
+    x = kt(120 - w / 2, 96, &VT16, "HALK", K_HALK) + 8;
+    {
+        int32_t i;
+        for (i = 0; i < 44; i++)
+            cv_rect(x + i, 100, 1, 3, grad((uint32_t)i * 255u / 43u));
+    }
+    kt(x + 52, 96, &VT16, "ORKESTRA", K_ORKESTRA);
+    kt_c(120, 118, &VT16, LINE, K_DIM);
+    cv_blit(0, 30);
+    lcd_fill(0, 192, 240, 4, K_ORKESTRA);                   /* the wide stripe, ~30 px above the bottom */
+    lcd_fill(0, 199, 240, 4, K_HALK);
+    lcd_fill(0, 206, 240, 4, K_STRIPE_BROWN);
+    cv_begin(40, 16, K_GROUND);
+    kt_r(36, 3, &VT16, APP_VERSION_SHOWN, K_DIM);
+    cv_blit(200, 220);
+}
+
+/* ------------------------------------------------------------------------------- the Play screen --- */
+static void st_play(void);
+
+static void play_header(void) { header(ui.hdr_label, st_play); }
+
+static void play_title(void)
+{
+    const kinst_t *in = kv_info(set.inst);
+    char ork[24] = "/ ";
+    int32_t x;
+    const kfont_t *f;
+    cat(ork, in->ork);
+    cv_begin(240, 26, K_GROUND);
+    x = kt(8, 6, &PX16, in->halk, K_HALK) + 6;
+    f = kw(&VT20, ork) <= 232 - x ? &VT20 : kw(&VT16, ork) <= 232 - x ? &VT16 : &VTC;
+    kt(x, 6 + 10 - f->cap, f, ork, K_ORKESTRA);                   /* on the title's baseline */
+    cv_blit(0, 34);
+}
+
+/* the morph bar: HALK [track] ORKESTRA nn% */
+static void morph_bar(int32_t y, int32_t m)
+{
+    char t[8];
+    int32_t x0, x1, w, fw, i;
+    cv_begin(240, 24, K_GROUND);
+    x0 = kt(8, 7, &VT16, "HALK", K_HALK) + 6;
+    num_text(t, m, 0);
+    cat(t, "%");
+    kt_r(232, 7, &VT16, t, K_TEXT);
+    x1 = 232 - kw(&VT16, "100%") - 6 - kw(&VT16, "ORKESTRA") - 6;
+    kt(x1 + 6, 7, &VT16, "ORKESTRA", K_ORKESTRA);
+    w = x1 - x0;
+    box(x0, 7, w, 10, K_PANEL, K_LINE, 1);
+    fw = (w - 2) * m / 100;
+    for (i = 0; i < fw; i++)
+        cv_rect(x0 + 1 + i, 8, 1, 8, grad((uint32_t)i * 255u / (uint32_t)(fw > 1 ? fw - 1 : 1)));   /* across the fill */
+    cv_rect(x0 + 1 + fw - 1, 2, 2, 20, K_TEXT);                  /* the marker, overhanging the track */
+    cv_blit(0, y);
+}
+
+static const char *const KNOB_NAME[2][4] = {{"BRIGHT", "VIBRATO", "ATTACK", "MORPH"},
+                                            {"TUNE", "DECAY", "SNAP", "MORPH"}};
+
+static void knob_cell(uint32_t k)
+{
+    char t[8], id[4] = "K1";
+    int32_t v = k == 3u ? set.morph[set.inst] : set.knob[set.inst][k];
+    cv_begin(54, 98, K_GROUND);
+    box(0, 0, 54, 98, K_PANEL, K_LINE, 1);
+    num_text(t, v, 0);
+    gauge((54 - KG_SIZE) / 2, 10, v, k == 3u ? K_ORKESTRA : K_TEXT, t);
+    id[1] = (char)('1' + k);
+    kt_c(27, 56, &PX8, id, K_DIM);
+    kt_c(27, 72, fit(KNOB_NAME[set.inst == KV_KIT][k], 50, 0), KNOB_NAME[set.inst == KV_KIT][k], K_TEXT);
+    cv_blit(6 + k * 58u, 100);
+}
+
+static void play_footer(void)
+{
+    static const char *const H[] = {"HOME: BROWSE", "EDIT: MORE", "OCT -/+"};
+    footer(H, 3);
+}
+
+/* ------------------------------------------------------------------------------ the kit screen --- */
+static void st_kit(void);
+
+static void kit_header(void) { header("09 KIT", st_kit); }
+
+/* a drum's name in the pad, centred, wrapped at its space when it is too wide */
+static int32_t pad_name(int32_t cx, int32_t y, int32_t w, const char *s, uint16_t c)
+{
+    char a[16], *sp;
+    uint32_t i;
+    if (kw(&VT16, s) <= w || !k_strchr(s, ' ')) {
+        kt_c(cx, y, kw(&VT16, s) <= w ? &VT16 : &VTC, s, c);
+        return y + 13;
+    }
+    for (i = 0; s[i] && i < sizeof a - 1u; i++)
+        a[i] = s[i];
+    a[i] = 0;
+    sp = (char *)k_strchr(a, ' ');
+    *sp = 0;
+    kt_c(cx, y, fit(a, w, 0), a, c);
+    kt_c(cx, y + 12, fit(sp + 1, w, 0), sp + 1, c);
+    return y + 25;
+}
+
+static void kit_pad(uint32_t p)
+{
+    const kpad_t *pd = kv_pad_info(p);
+    int hit = ui.pad_flash[p] != 0;
+    int32_t y;
+    cv_begin(55, 86, K_GROUND);
+    box(0, 0, 55, 86, hit ? K_SELECTED : K_PANEL, hit ? K_TEXT : K_LINE, hit ? 2 : 1);
+    kt(6, 7, &PX8, pd->key, K_DIM);
+    y = pad_name(28, 26, 49, pd->halk, K_HALK);
+    pad_name(28, y + 6, 49, pd->ork, K_ORKESTRA);
+    cv_blit(4 + (p % 4u) * 59u, p < 4u ? 34u : 126u);
+}
+
+static void kit_footer(void)
+{
+    static const char *const H[] = {"K1: TUNE", "K2: DECAY", "K3: SNAP", "K4: MORPH"};
+    footer(H, 4);
+}
+
+/* -------------------------------------------------------------------------------- the browser --- */
+static void st_browse(void)
+{
+    int32_t x = 232 - kw(&VT16, "HALK / ORKESTRA");
+    x = kt(x, 6, &VT16, "HALK", K_HALK);
+    x = kt(x, 6, &VT16, " / ", K_DIM);
+    kt(x, 6, &VT16, "ORKESTRA", K_ORKESTRA);
+}
+
+static void browse_row(uint32_t i)
+{
+    char t[4];
+    int sel = i == ui.sel;
+    const char *h = i < KV_MELODIC ? kv_info(i)->halk : kv_kit()->halk;
+    const char *o = i < KV_MELODIC ? kv_info(i)->ork : kv_kit()->ork;
+    const char *tag = i < KV_MELODIC ? (kv_info(i)->mode == KMODE_MONO ? "MONO" : "POLY") : "DRUM";
+    cv_begin(240, 20, K_GROUND);
+    if (sel)
+        box(4, 0, 232, 20, K_SELECTED, K_TEXT, 2);
+    num_text(t, (int32_t)i + 1, 2);
+    kt(10, 5, &VT16, t, K_DIM);
+    kt(30, 5, &VT16, h, K_HALK);
+    kt(94, 5, &VT16, o, K_ORKESTRA);
+    kt_r(229, 5, &VT16, tag, K_DIM);
+    cv_blit(0, 32 + i * 20u);
+}
+
+static void browse_footer(void)
+{
+    static const char *const H[] = {"K1: SCROLL", "KEY: AUDITION", "HOME: SELECT"};
+    footer(H, 3);
+}
+
+/* --------------------------------------------------------------------------- the morph overlay --- */
+static const char *ovl_name(int ork)
+{
+    if (set.inst == KV_KIT)
+        return ork ? kv_kit()->ork : kv_kit()->halk;
+    return ork ? kv_info(set.inst)->ork : kv_info(set.inst)->halk;
+}
+
+static void ovl_header(void)
+{
+    int xf = set.inst == KV_KIT || kv_info(set.inst)->crossfade;
+    cv_begin(240, 20, K_GROUND);
+    kt(10, 7, &PX8, "K4 MORPH", K_DIM);
+    kt_r(230, 5, &VT16, xf ? "CROSSFADE: ON" : "CROSSFADE: OFF", K_DIM);
+    cv_blit(0, 8);
+}
+
+/* the two names; each box as bright as its end of the morph (Halk 100 -> 40 %, Orkestra 40 -> 100 %) */
+static void ovl_boxes(void)
+{
+    int32_t m = set.morph[set.inst], k;
+    cv_begin(240, 64, K_GROUND);
+    for (k = 0; k < 2; k++) {
+        uint32_t op = (uint32_t)(k ? 102 + m * 153 / 100 : 255 - m * 153 / 100);   /* 0.4 .. 1 of 255 */
+        uint16_t edge = mix565(K_GROUND, k ? K_ORKESTRA : K_HALK, op), txt = mix565(K_GROUND, K_TEXT, op);
+        int32_t x = k ? 123 : 10;
+        const char *nm = ovl_name(k);
+        const kfont_t *f = fit(nm, 95, 1);
+        outline(x, 0, 107, 64, 1, edge);
+        if (k) {
+            kt_r(x + 101, 9, &PX8, "ORKESTRA", edge);
+            kt_r(x + 101, 30, f, nm, txt);
+        } else {
+            kt(x + 6, 9, &PX8, "HALK", edge);
+            kt(x + 6, 30, f, nm, txt);
+        }
+    }
+    cv_blit(0, 36);
+}
+
+static void ovl_pct(void)
+{
+    char t[8];
+    int32_t w;
+    num_text(t, set.morph[set.inst], 0);
+    w = kw(&PX32, t) + 4 + kw(&VT20, "%");
+    cv_begin(240, 24, K_GROUND);
+    kt(kt(120 - w / 2, 2, &PX32, t, K_TEXT) + 4, 11, &VT20, "%", K_DIM);
+    cv_blit(0, 114);
+}
+
+static void ovl_meter(void)
+{
+    int32_t m = set.morph[set.inst], i;
+    cv_begin(240, 24, K_GROUND);
+    for (i = 0; i < 20; i++) {
+        int on = (2 * i + 1) * 100 <= m * 40;                 /* the segment's middle at or below the morph */
+        cv_rect(11 + i * 11, 0, 9, 24, on ? grad((uint32_t)i * 255u / 19u) : K_SELECTED);
+    }
+    cv_blit(0, 150);
+}
+
+static void ovl_caption(void)
+{
+    const char *const *cap = set.inst == KV_KIT ? kv_kit()->cap : kv_info(set.inst)->cap;
+    char a[24] = "0 ", b[24] = "50 ", c[24] = "100 ";
+    cat(a, cap[0]);
+    cat(b, cap[1]);
+    cat(c, cap[2]);
+    cv_begin(240, 18, K_GROUND);
+    kt(11, 4, &VT16, a, K_DIM);
+    kt_c(120, 4, &VT16, b, K_DIM);
+    kt_r(229, 4, &VT16, c, K_DIM);
+    cv_blit(0, 188);
+}
