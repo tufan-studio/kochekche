@@ -7,7 +7,7 @@
 #include "plat.h"
 
 #define APP_NAME "KOCHEKCHE"
-#define APP_VERSION_SHOWN "v0.3"
+#define APP_VERSION_SHOWN "v0.4"
 #define APP_SPLASH_RGB RGB(245, 132, 63)
 #define APP_BLOCK 128u                   /* frames per audio block: 2.9 ms at 44.1 kHz (the engine's 4 x 32) */
 #define APP_TOUCH                        /* velocity from the keys (lib/touch.h) */

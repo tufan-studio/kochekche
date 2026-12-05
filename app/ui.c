@@ -190,12 +190,21 @@ static void cat(char *d, const char *s)
 #define HDR_H 22
 #define FTR_Y 218
 
-/* the header bar: label (pixel caps, dim) left; the status right, drawn by status() into the canvas */
+/* the header bar: label (pixel caps, dim) left, then hdr_badge if set (a small outlined tag: DRONE); the status
+ * right, drawn by status() into the canvas */
+static const char *hdr_badge;
+
 static void header(const char *label, void (*status)(void))
 {
+    int32_t x;
     cv_begin(240, HDR_H, K_PANEL);
     cv_rect(0, HDR_H - 1, 240, 1, K_LINE);
-    kt(8, 8, &PX8, label, K_DIM);
+    x = kt(8, 8, &PX8, label, K_DIM);
+    if (hdr_badge) {
+        int32_t w = kw(&PX8, hdr_badge) + 7;
+        box(x + 5, 4, w, 13, K_SELECTED, K_ORKESTRA, 1);
+        kt(x + 9, 8, &PX8, hdr_badge, K_ORKESTRA);
+    }
     if (status)
         status();
     cv_blit(0, HDR_Y);
@@ -255,7 +264,12 @@ void app_splash(void)
 /* ------------------------------------------------------------------------------- the Play screen --- */
 static void st_play(void);
 
-static void play_header(void) { header(ui.hdr_label, st_play); }
+static void play_header(void)
+{
+    hdr_badge = tn.drone ? "DRONE" : 0;
+    header(ui.hdr_label, st_play);
+    hdr_badge = 0;
+}
 
 static void play_title(void)
 {
@@ -311,8 +325,8 @@ static void knob_cell(uint32_t k)
 
 static void play_footer(void)
 {
-    static const char *const H[] = {"HOME: BROWSE", "EDIT: MORE", "OCT -/+"};
-    footer(H, 3);
+    static const char *const H[] = {"HOME: BROWSE", "EDIT: MORE", "SEL: MAKAM", "OCT -/+"};
+    footer(H, 4);
 }
 
 /* ------------------------------------------------------------------------------ the kit screen --- */
@@ -468,7 +482,7 @@ static void ovl_caption(void)
 }
 
 /* ------------------------------------------------------------------------------ the demo screen --- */
-/* UI_SPEC.md 6: stripe; header DEMO - PRESTO | 176 BPM  4/4; four lane rows (lane, Halk, Orkestra, activity);
+/* UI_SPEC.md 6: stripe; header DEMO - ULVI | 160 BPM  4/4; four lane rows (lane, Halk, Orkestra, activity);
  * the morph bar; the song's progress with BAR nn:b; footer hints. */
 #define DEMO_ROW_Y(i) (34 + (int32_t)(i) * 22)
 #define DEMO_MORPH_Y 128
@@ -533,4 +547,166 @@ static void demo_footer(void)
     static const char *const H[] = {"PLAY: START", "EDIT: LOOP", "OCT: TEMPO", "HOME: BACK"};
     static const char *const S[] = {"PLAY: STOP", "EDIT: LOOP", "OCT: TEMPO", "HOME: BACK"};
     footer(pl.playing ? S : H, 4);
+}
+
+/* ----------------------------------------------------------------------------- the perde overlay --- */
+/* UI_SPEC.md 8: over the knob cells while a key is held and K1 turns: the perde's name, its move in commas, and a
+ * ruler of -9 .. +9 ticks with the marker */
+static void perde_box(void)
+{
+    char name[16], t[12];
+    int32_t deg, ed, x, i, cx;
+    int black;
+    if (ui.last_key < 0) {
+        cv_begin(240, 98, K_GROUND);
+        cv_blit(0, 100);
+        return;
+    }
+    tn_key_degree(ui.key_semis[ui.last_key], &deg, &black);
+    ed = *tn_edit_of(deg, black);
+    tn_perde_name(tn_pos(deg, black) - ed, name);
+    cv_begin(240, 98, K_GROUND);
+    box(6, 0, 228, 98, K_PANEL, K_LINE, 1);
+    kt(14, 9, &PX8, "PERDE", K_DIM);
+    kt(14, 24, fit(name, 120, 1), name, K_TEXT);
+    num_text(t, ed < 0 ? -ed : ed, 0);
+    x = 226 - kw(&VT16, " KOMA");
+    kt(x, 27, &VT16, " KOMA", K_DIM);
+    {
+        char v[14];
+        v[0] = ed > 0 ? '+' : ed < 0 ? '-' : 0;
+        v[1] = 0;
+        cat(v, t);
+        kt_r(x, 21, &PX16, v, ed ? K_ORKESTRA : K_TEXT);
+    }
+    for (i = -TN_EDIT_MAX; i <= TN_EDIT_MAX; i++) {           /* the ruler: 0 tallest, the bakiye (4) and 9 taller */
+        int32_t a = i < 0 ? -i : i, h = a == 0 ? 16 : a == 4 || a == 9 ? 11 : 7;
+        cx = 120 + i * 11;
+        cv_rect(cx, 74 - h, 1, h, a == 0 ? K_TEXT : K_LINE);
+    }
+    cx = 120 + ed * 11;
+    cv_rect(cx - 1, 52, 3, 24, K_ORKESTRA);                    /* the marker */
+    kt_c(120 - 99, 80, &VTC, "-9", K_DIM);
+    kt_c(120, 80, &VTC, "0", K_DIM);
+    kt_c(120 + 99, 80, &VTC, "+9", K_DIM);
+    cv_blit(0, 100);
+}
+
+/* --------------------------------------------------------------------------------- the Makam screen --- */
+/* UI_SPEC.md 7: stripe; header MAKAM | the tuning mode; the makams as list rows on the left; on the right the karar,
+ * the scale strip (the degrees from the karar as blocks spaced by their commas, the steps under them), the ahenk,
+ * the drone and the perde edits; footer hints */
+#define MK_X 100                         /* the right column */
+static void st_makam(void);
+
+static void makam_row(uint32_t i)
+{
+    char t[4];
+    int sel = i == tn.makam;
+    cv_begin(MK_X - 2, 18, K_GROUND);                          /* (10 rows of 18 px: 32 .. 212) */
+    if (sel)
+        box(4, 0, MK_X - 8, 18, K_SELECTED, K_TEXT, 2);
+    num_text(t, (int32_t)i + 1, 2);
+    kt(10, 4, &VT16, t, K_DIM);
+    kt(30, 4, &VT16, TN_MAKAMS[i].name, sel ? K_TEXT : K_DIM);
+    cv_blit(0, 32 + i * 18u);
+}
+
+static void makam_karar(void)
+{
+    char t[16];
+    cv_begin(240 - MK_X, 44, K_GROUND);
+    kt(6, 6, &PX8, tn_western() ? "KEYS" : "KARAR", K_DIM);
+    if (tn_western()) {
+        kt(6, 20, &VT20, "AS WRITTEN", K_HALK);
+        cv_blit(MK_X, 32);
+        return;
+    }
+    tn_karar_name(t);
+    kt(6, 20, fit(t, 128, 1), t, K_HALK);
+    cv_blit(MK_X, 32);
+}
+
+static void makam_strip(void)
+{
+    int32_t d, k0 = tn_pos(0, 0), x0 = 8, span = 120, prev = 0;
+    cv_begin(240 - MK_X, 48, K_GROUND);
+    kt(6, 2, &PX8, "STEPS", K_DIM);
+    cv_rect(x0, 25, span + 4, 1, K_LINE);                      /* the track */
+    if (tn_western()) {                  /* twelve equal semitones */
+        for (d = 0; d <= 12; d++)
+            cv_rect(x0 + 2 + d * span / 12 - 2, 18, 5, 15, d == 0 || d == 12 ? K_HALK : K_TEXT);
+        kt_c(x0 + 2 + span / 2, 38, &VTC, "12 EQUAL SEMITONES", K_DIM);
+        cv_blit(MK_X, 78);
+        return;
+    }
+    for (d = 0; d <= 7; d++) {
+        int32_t c = tn_pos(d, 0) - k0, x = x0 + 2 + c * span / 53;
+        uint16_t col = d == 0 || d == 7 ? K_HALK : *tn_edit_of(d, 0) ? K_ORKESTRA : K_TEXT;
+        cv_rect(x - 2, 18, 5, 15, col);
+        if (d) {                         /* the step, under the gap */
+            char t[4];
+            num_text(t, c - (tn_pos(d - 1, 0) - k0), 0);
+            kt_c((x + prev) / 2 + 1, 38, &VTC, t, K_DIM);
+        }
+        prev = x;
+    }
+    cv_blit(MK_X, 78);
+}
+
+static void makam_info(void)
+{
+    char t[24], n[8];
+    int32_t y;
+    cv_begin(240 - MK_X, 88, K_GROUND);
+    kt(6, 4, &VT16, "AHENK", K_DIM);
+    t[0] = 0;
+    if (!tn.ahenk_c && !tn.ahenk_s) {
+        cat(t, "0");
+    } else {
+        if (tn.ahenk_c) {
+            num_text(n, tn.ahenk_c, 0);
+            cat(t, tn.ahenk_c > 0 ? "+" : "");
+            cat(t, n);
+            cat(t, " KOMA ");
+        }
+        if (tn.ahenk_s) {
+            num_text(n, tn.ahenk_s, 0);
+            cat(t, tn.ahenk_s > 0 ? "+" : "");
+            cat(t, n);
+            cat(t, " ST");
+        }
+    }
+    kt_r(132, 4, fit(t, 80, 0), t, K_TEXT);
+    y = 26;
+    kt(6, y, &VT16, "DRONE", K_DIM);
+    if (tn.drone) {
+        t[0] = 0;
+        cat(t, kv_info(tn.drone_inst % KV_MELODIC)->halk);
+        cat(t, tn.drone5 ? " +5 " : " ");
+        num_text(n, tn.drone_lvl, 0);
+        cat(t, n);
+        cat(t, "%");
+        kt_r(132, y, fit(t, 80, 0), t, K_ORKESTRA);
+    } else {
+        kt_r(132, y, &VT16, "OFF", K_DIM);
+    }
+    y = 48;
+    kt(6, y, &VT16, "PERDE", K_DIM);
+    if (tn_western()) {
+        kt_r(132, y, &VT16, "12-TET", K_DIM);
+    } else if (tn_edits()) {
+        num_text(t, (int32_t)tn_edits(), 0);
+        cat(t, " EDITED");
+        kt_r(132, y, &VT16, t, K_ORKESTRA);
+    } else {
+        kt_r(132, y, &VT16, "AS AEU", K_DIM);
+    }
+    cv_blit(MK_X, 128);
+}
+
+static void makam_footer(void)
+{
+    static const char *const H[] = {"K1: MAKAM", "K2/3: KARAR", "FX: DRONE", "SEL: BACK"};
+    footer(H, 4);
 }

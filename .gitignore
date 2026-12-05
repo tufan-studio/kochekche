@@ -8,3 +8,5 @@ tools/lab/fmlab
 __pycache__/
 demo/
 boot/
+makam/
+tuning/

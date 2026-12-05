@@ -28,12 +28,12 @@
 #define KEYS_PRIO 2u                     /* part 0's priority (kvoice.h: the players' lanes have theirs) */
 
 /* ------------------------------------------------------------------- the queue (main loop -> render) --- */
-enum { EV_ON, EV_OFF, EV_PAD, EV_ALLOFF, EV_PART, EV_PARTOFF };
-typedef struct { uint8_t type, id, vel, part; int32_t pitch; } kv_ev_t;
+enum { EV_ON, EV_OFF, EV_PAD, EV_ALLOFF, EV_PART, EV_PARTOFF, EV_RETUNE };
+typedef struct { uint8_t type, id, vel, part; int32_t pitch, aux; } kv_ev_t;
 static kv_ev_t evq[NQ];
 static volatile uint32_t evq_w, evq_r;
 
-static void post(uint32_t type, uint32_t part, uint32_t id, int32_t pitch, uint32_t vel)
+static void post2(uint32_t type, uint32_t part, uint32_t id, int32_t pitch, int32_t aux, uint32_t vel)
 {
     uint32_t w = evq_w;
     if (w - evq_r >= NQ)
@@ -43,8 +43,13 @@ static void post(uint32_t type, uint32_t part, uint32_t id, int32_t pitch, uint3
     evq[w % NQ].id = (uint8_t)id;
     evq[w % NQ].vel = (uint8_t)vel;
     evq[w % NQ].pitch = pitch;
+    evq[w % NQ].aux = aux;
     __asm__ volatile("" ::: "memory");
     evq_w = w + 1u;
+}
+static void post(uint32_t type, uint32_t part, uint32_t id, int32_t pitch, uint32_t vel)
+{
+    post2(type, part, id, pitch, 0, vel);
 }
 
 /* ------------------------------------------------------------------------------------- the state --- */
@@ -53,6 +58,8 @@ typedef struct {
     int32_t olh[6], olo[6];              /* interpolated: each end's operator output levels at this note */
     int32_t bh[6], bo[6];                /* each end's operator pitch (fm6_osc_base); the kit: the fixed ones' */
     int32_t pitch, target;               /* sounding pitch, gliding to target (pitch unit) */
+    int32_t dtet, dtet_t;                /* its 12-TET twin's distance, gliding with it to dtet_t */
+    int32_t rt;                          /* a retune's step, slewed away over a few ms */
     int32_t tune;                        /* the kit: this hit's pitch offset */
     uint32_t age, t;                     /* allocation order; blocks since the note began */
     uint32_t vph;                        /* vibrato phase (Q32) */
@@ -67,6 +74,8 @@ typedef struct {
     volatile int32_t morph_target;       /* 0..1000, from the main loop */
     volatile int32_t knob[3];
     volatile int32_t gain_q12;
+    volatile uint8_t tmode;              /* KV_TUNE_* */
+    int32_t tw;                          /* the tuning blend now, Q15 (0: as given, 32768: 12-TET) */
     int32_t morph_q15, bright_now;
     int32_t built_attack, built_decay, built_morph;
     union {                              /* the working patches: a melodic instrument's or the kit's */
@@ -74,7 +83,7 @@ typedef struct {
         struct { uint8_t h[KV_PADS][FP_SIZE], o[KV_PADS][FP_SIZE]; } kit;
     } w;
     uint8_t stk_id[NSTK], stk_vel[NSTK]; /* mono: the keys held, the last on top */
-    int32_t stk_pitch[NSTK];
+    int32_t stk_pitch[NSTK], stk_dtet[NSTK];
     uint32_t nstk;
     int32_t mono;                        /* mono: its voice (index), -1 none */
     uint8_t id_rr;                       /* (unused by the layer: free for a player) */
@@ -105,6 +114,7 @@ uint32_t kv_cost_peak(void)
     return c;
 }
 int32_t kv_morph_now(void) { return (pt[0].morph_q15 * KV_MORPH_MAX + 16384) >> 15; }
+int32_t kv_tune_blend(uint32_t p) { return p < KV_PARTS ? pt[p].tw : 0; }
 
 static uint32_t inst_voices(uint32_t i) { return i == KV_KIT ? KKIT.voices : KINST[i].voices; }
 static int is_kit(const kv_part_t *P) { return P->inst == KV_KIT; }
@@ -184,6 +194,30 @@ void kv_part_gain(uint32_t part, int32_t q12)
 }
 void kv_select(uint32_t inst) { post(EV_PART, 0, 0, (int32_t)cfg(inst % KV_NINST, 0, KEYS_PRIO, 0), 0); }
 void kv_note_on(uint32_t id, int32_t pitch, uint32_t vel) { post(EV_ON, 0, id, pitch, vel ? vel : 1u); }
+void kv_note_on_t(uint32_t id, int32_t pitch, int32_t dtet, uint32_t vel)
+{
+    post2(EV_ON, 0, id, pitch, dtet, vel ? vel : 1u);
+}
+void kv_retune(uint32_t part, uint32_t id, int32_t pitch, int32_t dtet)
+{
+    if (part < KV_PARTS)
+        post2(EV_RETUNE, part, id, pitch, dtet, 0);
+}
+void kv_part_note_on(uint32_t part, uint32_t id, int32_t pitch, int32_t dtet, uint32_t vel)
+{
+    if (part < KV_PARTS)
+        post2(EV_ON, part, id, pitch, dtet, vel ? vel : 1u);
+}
+void kv_part_note_off(uint32_t part, uint32_t id)
+{
+    if (part < KV_PARTS)
+        post(EV_OFF, part, id, 0, 0);
+}
+void kv_part_tuning(uint32_t part, uint32_t mode)
+{
+    if (part < KV_PARTS)
+        pt[part].tmode = (uint8_t)(mode > KV_TUNE_FOLLOW ? KV_TUNE_MAKAM : mode);
+}
 void kv_note_off(uint32_t id) { post(EV_OFF, 0, id, 0, 0); }
 void kv_pad(uint32_t pad, uint32_t vel) { post(EV_PAD, 0, pad % KV_PADS, 0, vel ? vel : 1u); }
 void kv_all_off(void) { post(EV_ALLOFF, 0, 0, 0, 0); }
@@ -265,7 +299,7 @@ static int32_t note_of(int32_t pitch)
     return n < 0 ? 0 : n > 127 ? 127 : n;
 }
 
-static void voice_start(kv_voice_t *v, uint32_t p, uint32_t id, int32_t pitch, uint32_t vel, int fresh)
+static void voice_start(kv_voice_t *v, uint32_t p, uint32_t id, int32_t pitch, int32_t dtet, uint32_t vel, int fresh)
 {
     kv_part_t *P = &pt[p];
     uint32_t k;
@@ -275,6 +309,8 @@ static void voice_start(kv_voice_t *v, uint32_t p, uint32_t id, int32_t pitch, u
     v->id = (uint8_t)id;
     v->vel = (uint8_t)vel;
     v->pitch = v->target = pitch;
+    v->dtet = v->dtet_t = dtet;
+    v->rt = 0;
     v->tune = 0;
     v->age = ++age_next;
     v->t = 0;
@@ -373,7 +409,7 @@ static kv_voice_t *mono_voice(kv_part_t *P, uint32_t p)
     return 0;
 }
 
-static void on_note(uint32_t p, uint32_t id, int32_t pitch, uint32_t vel)
+static void on_note(uint32_t p, uint32_t id, int32_t pitch, int32_t dtet, uint32_t vel)
 {
     kv_part_t *P = &pt[p];
     kv_voice_t *v;
@@ -388,11 +424,13 @@ static void on_note(uint32_t p, uint32_t id, int32_t pitch, uint32_t vel)
             stk_remove(P, P->stk_id[0]);
         P->stk_id[P->nstk] = (uint8_t)id;
         P->stk_vel[P->nstk] = (uint8_t)vel;
+        P->stk_dtet[P->nstk] = dtet;
         P->stk_pitch[P->nstk++] = pitch;
         v = mono_voice(P, p);
         if (v && v->down) {              /* legato: no new attack, the pitch glides */
             v->id = (uint8_t)id;
             v->target = pitch;
+            v->dtet_t = dtet;
             return;
         }
         if (!v)
@@ -400,17 +438,54 @@ static void on_note(uint32_t p, uint32_t id, int32_t pitch, uint32_t vel)
         if (!v)
             return;
         P->mono = (int32_t)(v - vc);
-        voice_start(v, p, id, pitch, vel, 0);
+        voice_start(v, p, id, pitch, dtet, vel, 0);
         return;
     }
     for (i = 0; i < KV_VOICES; i++)      /* the same key again: its voice */
         if (vc[i].on && vc[i].part == p && vc[i].id == id) {
-            voice_start(&vc[i], p, id, pitch, vel, 0);
+            voice_start(&vc[i], p, id, pitch, dtet, vel, 0);
             return;
         }
     v = voice_alloc(p);
     if (v)
-        voice_start(v, p, id, pitch, vel, 0);
+        voice_start(v, p, id, pitch, dtet, vel, 0);
+}
+
+static int32_t mulq15(int32_t a, int32_t b);
+
+/* a sounding note to a new pitch (the makam, the karar, a perde edit): at once, the step slewed away (v->rt) */
+static void retune(uint32_t p, uint32_t id, int32_t pitch, int32_t dtet)
+{
+    kv_part_t *P = &pt[p];
+    uint32_t i;
+    if (!P->used || is_kit(P))
+        return;
+    if (!(P->flags & KVP_RAW_PITCH))
+        pitch += KINST[P->inst].transpose * KV_SEMI;
+    for (i = 0; i < P->nstk; i++)        /* mono: the key held under another keeps its new pitch */
+        if (P->stk_id[i] == id) {
+            P->stk_pitch[i] = pitch;
+            P->stk_dtet[i] = dtet;
+        }
+    for (i = 0; i < KV_VOICES; i++) {
+        kv_voice_t *v = &vc[i];
+        int32_t was;
+        if (!v->on || v->part != p || v->id != id)
+            continue;
+        was = v->pitch + mulq15(v->dtet, P->tw);
+        v->pitch = v->target = pitch;
+        v->dtet = v->dtet_t = dtet;
+        v->rt += was - (v->pitch + mulq15(v->dtet, P->tw));
+    }
+}
+
+int32_t kv_sounding_pitch(uint32_t p, uint32_t id)
+{
+    uint32_t i;
+    for (i = 0; p < KV_PARTS && i < KV_VOICES; i++)
+        if (vc[i].on && vc[i].part == p && vc[i].id == id && vc[i].down)
+            return vc[i].pitch + mulq15(vc[i].dtet, pt[p].tw) + vc[i].rt;
+    return 0;
 }
 
 static void off_note(uint32_t p, uint32_t id)
@@ -427,6 +502,7 @@ static void off_note(uint32_t p, uint32_t id)
         if (P->nstk) {                   /* back to the key still held: legato */
             v->id = P->stk_id[P->nstk - 1u];
             v->target = P->stk_pitch[P->nstk - 1u];
+            v->dtet_t = P->stk_dtet[P->nstk - 1u];
         } else {
             voice_key_up(v);
         }
@@ -467,6 +543,7 @@ static void on_pad(uint32_t p, uint32_t pad, uint32_t vel, int32_t tune)
     v->pad = (uint8_t)pad;
     v->vel = (uint8_t)vel;
     v->pitch = v->target = 0;
+    v->dtet = v->dtet_t = v->rt = 0;
     v->tune = tune;
     v->age = ++age_next;
     v->t = 0;
@@ -503,7 +580,10 @@ static void handle(const kv_ev_t *e)
     uint32_t p = e->part < KV_PARTS ? e->part : 0u;
     switch (e->type) {
     case EV_ON:
-        on_note(p, e->id, e->pitch, e->vel);
+        on_note(p, e->id, e->pitch, e->aux, e->vel);
+        break;
+    case EV_RETUNE:
+        retune(p, e->id, e->pitch, e->aux);
         break;
     case EV_OFF:
         off_note(p, e->id);
@@ -533,7 +613,12 @@ static void handle(const kv_ev_t *e)
 void kv_r_note_on(uint32_t part, uint32_t id, int32_t pitch, uint32_t vel)
 {
     if (part < KV_PARTS)
-        on_note(part, id & 0xFFu, pitch, vel ? vel : 1u);
+        on_note(part, id & 0xFFu, pitch, 0, vel ? vel : 1u);
+}
+void kv_r_note_on_t(uint32_t part, uint32_t id, int32_t pitch, int32_t dtet, uint32_t vel)
+{
+    if (part < KV_PARTS)
+        on_note(part, id & 0xFFu, pitch, dtet, vel ? vel : 1u);
 }
 void kv_r_note_off(uint32_t part, uint32_t id)
 {
@@ -553,6 +638,7 @@ void kv_r_part(uint32_t part, uint32_t inst, uint32_t voices, uint32_t prio, uin
     e.type = EV_PART;
     e.part = (uint8_t)part;
     e.id = e.vel = 0;
+    e.aux = 0;
     e.pitch = (int32_t)cfg(inst, voices, prio, flags);
     handle(&e);
 }
@@ -567,6 +653,7 @@ void kv_midi(uint32_t status, uint32_t d1, uint32_t d2)
     kv_ev_t e;
     uint32_t s = status & 0xF0u;
     e.part = 0;
+    e.aux = 0;
     if (s == 0x90u && d2) {
         if (is_kit(&pt[0])) {
             static const int8_t PAD_OF[12] = {0, 1, 2, 3, 4, 5, 6, 7, -1, -1, -1, -1};   /* C .. G */
@@ -617,7 +704,10 @@ void kv_overload(void)
 /* a * b >> 15 with the 64-bit product out of line: on the FM-1 a 32x32->64 multiply inlined beside 16-bit loads now
  * and then leaves a register a bit off (felucca-bsp docs/CPU.md; build.py checks for it). Called a few times per
  * voice per block, not per sample. */
-static __attribute__((noinline)) int32_t mulq15(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * b) >> 15); }
+static __attribute__((noinline)) int32_t mulq15(int32_t a, int32_t b)
+{
+    return (int32_t)(((int64_t)a * b) >> 15);
+}
 
 /* sine of a Q32 phase, Q15 */
 static inline int32_t sin32(uint32_t ph) { return SINE[ph >> 22]; }
@@ -689,7 +779,12 @@ static void render_voice(kv_voice_t *v, float *acc, float gain, int32_t gco)
         v->pitch += mulq15(v->target - v->pitch, gco);
     else
         v->pitch = v->target;
-    logf = FM6_LOGF0 + v->pitch + vibrato(P, v);
+    if (gco && v->dtet != v->dtet_t)     /* the 12-TET twin glides along */
+        v->dtet += mulq15(v->dtet_t - v->dtet, gco);
+    else
+        v->dtet = v->dtet_t;
+    v->rt = v->rt > -8 && v->rt < 8 ? 0 : v->rt - (v->rt >> 2);   /* a retune's step: gone in ~12 ms, no click */
+    logf = FM6_LOGF0 + v->pitch + (v->dtet ? mulq15(v->dtet, P->tw) : 0) + v->rt + vibrato(P, v);
     if (KINST[P->inst].crossfade) {
         const uint8_t *wh = P->w.mel.h, *wo = P->w.mel.o;
         int32_t gh = SINE[256 - (mq >> 7)], go = SINE[mq >> 7];
@@ -759,6 +854,11 @@ void kv_render(float *out, uint32_t n)
             b = is_kit(P) ? (P->knob[2] - 50) * (1 << 24) / 50           /* SNAP: +-6 dB */
                           : (P->knob[0] - 50) * 3 * (1 << 23) / 50;      /* BRIGHT: +-9 dB */
             P->bright_now += (b - P->bright_now) / 16;
+            b = P->tmode == KV_TUNE_TET ? 32768 : P->tmode == KV_TUNE_FOLLOW ? P->morph_q15 : 0;
+            if (b - P->tw > -16 && b - P->tw < 16)        /* the tuning blend, smoothed (~6 ms) */
+                P->tw = b;
+            else
+                P->tw += (b - P->tw) / 8;
             build(P);
             if (!is_kit(P))
                 gco[p] = glide_coef(P);

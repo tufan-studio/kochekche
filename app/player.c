@@ -127,10 +127,12 @@ static void pl_fire(void)                /* the event at pl.rd (its delta read) 
             kv_r_pad(part, sr->pad, vel, tune);
         } else {
             uint32_t id, k;
+            tn_pitch_t tp;
             if (pl.noff >= PL_NOFF)
                 return;                  /* (more held at once than the table: not in a song we made) */
+            tp = tn_midi((int32_t)pitch);  /* 12-TET as written; its makam twin for MAKAM mode */
             id = pl.idn[lane]++ & 0x7Fu;
-            kv_r_note_on(part, id, (int32_t)pitch * KV_SEMI, vel);
+            kv_r_note_on_t(part, id, tp.pitch, tp.dtet, vel);
             k = pl.noff++;
             pl.off[k].tick = pl.next + dur;
             pl.off[k].part = (uint8_t)part;

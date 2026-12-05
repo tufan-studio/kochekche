@@ -19,9 +19,18 @@
  *   on the Demo screen: EDIT loop on / off; OCT- / OCT+ tempo -/+ 4 BPM (reset at stop); HOME back to Play (the
  *   demo plays on); K4 morphs the whole ensemble (the keyboard's instrument too); K1..K3 BRIGHT, VIBRATO, ATTACK
  *   on every lane, as offsets from each instrument's own (K1 is the drums' SNAP); the keys play as ever.
- * FX, SEL, ENV, LFO, ARP, SEQ, REC and ALGO are left free for the later phases (SEQ: the usul sequencer). */
+ * Phase 3, makam tuning (tuning.c):
+ *   keys            white keys: the makam's degrees from the karar (C = the karar); black keys: alternates.
+ *                   WESTERN (the list's first entry): every key its own note, 12-TET (no karar, no perde mode)
+ *   hold a key + K1 perde mode: that note by commas (+-9), kept per makam until reset; the overlay shows it
+ *   SEL (printed; SCL in Felucca) the Makam screen, from Play or Demo. There: K1 / SELECT / PRESET the makam;
+ *                   K2 the karar by commas, K3 by perdes; held SEL + K2 / K3: the ahenk (commas / semitones);
+ *                   K4 the drone's level; EDIT the tuning (MAKAM / 12-TET / FOLLOW); FX the drone on / off;
+ *                   ENV its fifth; LFO its instrument; REC resets the makam's perde edits; SEL or HOME back
+ * ARP, SEQ and ALGO are left free for the later phases (SEQ: the usul sequencer). */
 #include "fastmath.h"
 #include "dsp/kvoice.h"
+#include "tuning.c"
 #include "player.c"
 
 /* ------------------------------------------------------------------------------------- settings --- */
@@ -62,7 +71,7 @@ static void settings_load(void)
 }
 
 /* ------------------------------------------------------------------------------------- UI state --- */
-enum { SCR_SPLASH, SCR_PLAY, SCR_BROWSE, SCR_MORPH, SCR_DEMO };
+enum { SCR_SPLASH, SCR_PLAY, SCR_BROWSE, SCR_MORPH, SCR_DEMO, SCR_MAKAM };
 enum {                                   /* the regions of the screen shown (dirty bits) */
     D_HEADER = 1u << 0, D_TITLE = 1u << 1, D_MORPH = 1u << 2, D_FOOTER = 1u << 3,
     D_KNOB0 = 1u << 4,                   /* .. 1u << 7 */
@@ -70,6 +79,8 @@ enum {                                   /* the regions of the screen shown (dir
     D_OBOX = 1u << 20, D_OPCT = 1u << 21, D_OMETER = 1u << 22, D_OCAP = 1u << 23, D_OHEAD = 1u << 24,
     D_ACT0 = 1u << 25,                   /* the demo's activity blocks 0..3: .. 1u << 28 */
     D_PROG = 1u << 29,
+    D_PERDE = 1u << 30,                  /* Play: the perde overlay. The Makam screen: its rows are D_ITEM0..,
+                                          * D_TITLE the karar, D_MORPH the scale strip, D_KNOB0 the drone lines */
     D_ALL = 0x7FFFFFFFu
 };
 static struct {
@@ -85,6 +96,13 @@ static struct {
     char status_shown[40];               /* the header's status as last drawn */
     uint32_t npk, npk_acc, npk_t;        /* GLO: the most FM notes in the last half second */
     uint32_t npk_all;                    /* the most since the start (the host's tests) */
+    int8_t key_semis[32];                /* a held key: semitones from the karar's key, as pressed */
+    int8_t last_key;                     /* the key pressed last (perde mode edits it), -1 none */
+    uint8_t perde_on;                    /* the perde overlay is up */
+    uint32_t perde_until;
+    uint8_t sel_held, sel_turned;        /* the Makam screen: SEL held (the ahenk), a knob turned meanwhile */
+    uint8_t mk_from;                     /* the screen the Makam screen goes back to */
+    uint32_t drone_at;                   /* the drone's notes go on then (0: none pending) */
 } ui;
 
 /* the demo screen's own controls (not saved) and what it shows */
@@ -98,6 +116,9 @@ static struct {
 } demo = {{50, 50, 50}, 50, {0}, {0}, {0}, 0xFFFFFFFFu, 0, 0, 0};
 
 static void splash_end(void);
+
+#define DRONE_PART (KV_PARTS - 1u)
+static const char *const MODE_NAME[TN_NMODE] = {"MAKAM", "12-TET", "FOLLOW"};
 
 static const char *const BTN_WORD[NB] = {"FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "HOME", "SAVE", "ARP", "SEQ",
                                          "PLAY", "REC", "OCT-", "OCT+"};
@@ -144,6 +165,10 @@ static void status_text(char *dim, char *key)
         cat(dim, t);
         return;
     }
+    if (ui.screen == SCR_MAKAM) {        /* the tuning mode */
+        cat(key, MODE_NAME[tn.mode % TN_NMODE]);
+        return;
+    }
     if (set.inst == KV_KIT) {
         cat(dim, "MORPH ");
         num_text(t, set.morph[KV_KIT], 0);
@@ -151,7 +176,7 @@ static void status_text(char *dim, char *key)
         cat(key, "%");
         return;
     }
-    cat(dim, kv_info(set.inst)->mode == KMODE_MONO ? "MONO  OCT " : "POLY  OCT ");
+    cat(dim, "OCT ");                    /* (MONO / POLY: the browser says it; the makam needs the room) */
     t[0] = set.octave < 0 ? '-' : '+';
     t[1] = (char)('0' + (set.octave < 0 ? -set.octave : set.octave));
     t[2] = 0;
@@ -178,6 +203,7 @@ static void st_draw(const char *tail)    /* the status, right-aligned: dim part,
         kt(x, 6, &VT16, tail, K_DIM);
 }
 static void st_play(void) { st_draw(0); }
+static void st_makam(void) { st_draw(0); }
 static void st_kit(void) { st_draw(plat_ms() < ui.msg_until || (ui.btn >> B_GLO & 1u) ? 0 : " - KEYS C-G"); }
 static void st_demo(void)                /* the tempo first (key colour), then BPM and the meter */
 {
@@ -243,20 +269,33 @@ static void draw_dirty(void)
             break;
         }
         if (d & D_HEADER) {
-            char t[4];
+            char t[16];
             ui.hdr_label[0] = 0;
-            num_text(t, (int32_t)set.inst + 1, 2);
+            cat(ui.hdr_label, TN_MAKAMS[tn.makam].name);
+            cat(ui.hdr_label, " - ");
+            tn_karar_name(t);
             cat(ui.hdr_label, t);
-            cat(ui.hdr_label, " / 08 MELODIC");
+            {                            /* room for the status: a long karar name is cut */
+                uint32_t n = 0;
+                while (ui.hdr_label[n])
+                    n++;
+                while (n > 8u && kw(&PX8, ui.hdr_label) > (tn.drone ? 100 : 140))
+                    ui.hdr_label[--n] = 0;
+            }
             play_header();
         }
         if (d & D_TITLE)
             play_title();
         if (d & D_MORPH)
             morph_bar(68, set.morph[set.inst]);
-        for (i = 0; i < 4u; i++)
-            if (d & (D_KNOB0 << i))
-                knob_cell(i);
+        if (ui.perde_on) {
+            if (d & D_PERDE)
+                perde_box();
+        } else {
+            for (i = 0; i < 4u; i++)
+                if (d & (D_KNOB0 << i))
+                    knob_cell(i);
+        }
         if (d & D_FOOTER)
             play_footer();
         break;
@@ -294,6 +333,21 @@ static void draw_dirty(void)
             demo_footer();
         break;
     }
+    case SCR_MAKAM:
+        if (d & D_HEADER)
+            header("MAKAM", st_makam);
+        for (i = 0; i < TN_NMAKAM; i++)
+            if (d & (D_ITEM0 << i))
+                makam_row(i);
+        if (d & D_TITLE)
+            makam_karar();
+        if (d & D_MORPH)
+            makam_strip();
+        if (d & D_KNOB0)
+            makam_info();
+        if (d & D_FOOTER)
+            makam_footer();
+        break;
     case SCR_MORPH:
         if (d & D_OHEAD)
             ovl_header();
@@ -363,8 +417,76 @@ static void demo_close(void)             /* back to Play: the keyboard's instrum
     kv_set_morph(set.morph[set.inst] * 10);
 }
 
-/* a key's pitch: 12-TET now; Phase 2's makam grid replaces this (any fine pitch is allowed by kvoice) */
-static int32_t key_pitch(int32_t note) { return note * KV_SEMI; }
+/* ------------------------------------------------------------------------------------ the tuning --- */
+/* the parts' tuning modes: the keyboard and the drone as set; the demo stays 12-TET unless MAKAM (its score is
+ * equal-tempered: MAKAM puts its notes on the nearest AEU perdes) */
+static void tuning_modes(void)
+{
+    uint32_t p;
+    kv_part_tuning(0, tn.mode);
+    kv_part_tuning(DRONE_PART, tn.mode);
+    for (p = PL_PART0; p < PL_PART0 + PL_LANES; p++)
+        kv_part_tuning(p, tn.mode == TN_MAKAM ? KV_TUNE_MAKAM : KV_TUNE_TET);
+}
+
+static void drone_retune(void)
+{
+    uint32_t i;
+    if (!tn.drone)
+        return;
+    for (i = 0; i < 2u; i++) {
+        tn_pitch_t tp = tn_drone((int)i);
+        kv_retune(DRONE_PART, i, tp.pitch, tp.dtet);
+    }
+}
+
+static int32_t drone_morph(void) { return (ui.screen == SCR_DEMO ? demo.morph : set.morph[set.inst]) * 10; }
+
+/* the drone (re)started: its part now, its notes a moment later (a part being reassigned fades out first) */
+static void drone_apply(void)
+{
+    uint32_t k;
+    if (!tn.drone) {
+        kv_part_free(DRONE_PART);
+        ui.drone_at = 0;
+        return;
+    }
+    kv_part(DRONE_PART, tn.drone_inst % KV_MELODIC, 2, 0, KVP_RAW_PITCH);   /* priority 0: gives way first */
+    for (k = 0; k < 3u; k++)
+        kv_part_knob(DRONE_PART, k, kv_info(tn.drone_inst % KV_MELODIC)->knob[k]);
+    kv_part_knob(DRONE_PART, 1, 0);      /* no vibrato: a drone holds still */
+    kv_part_gain(DRONE_PART, tn.drone_lvl * 41);
+    kv_part_morph(DRONE_PART, drone_morph());
+    ui.drone_at = plat_ms() + 20u;
+    if (!ui.drone_at)
+        ui.drone_at = 1;
+}
+
+static void drone_notes(void)
+{
+    uint32_t i;
+    for (i = 0; i < 2u; i++) {
+        tn_pitch_t tp = tn_drone((int)i);
+        if (i == 0u || tn.drone5)
+            kv_part_note_on(DRONE_PART, i, tp.pitch, tp.dtet, 90);
+        else
+            kv_part_note_off(DRONE_PART, i);
+    }
+}
+
+/* the held keys follow a change of makam, karar, ahenk or perde (glided, kvoice.c: no click); the drone too */
+static void tuning_changed(void)
+{
+    uint32_t k;
+    if (set.inst != KV_KIT)
+        for (k = 0; k < NKEYS; k++)
+            if (ui.keys >> k & 1u) {
+                tn_pitch_t tp = tn_key(ui.key_semis[k]);
+                kv_retune(0, k, tp.pitch, tp.dtet);
+            }
+    drone_retune();
+    ui.dirty |= D_HEADER | D_TITLE | D_MORPH | D_KNOB0 | (ui.perde_on ? D_PERDE : 0u);
+}
 
 static float dc_x, dc_y, gain_now;
 
@@ -398,8 +520,11 @@ void app_panic(void)
 void app_init(void)
 {
     settings_load();
+    tn_defaults();
+    ui.last_key = -1;
     kv_init();
     pl_init();
+    tuning_modes();
     apply_instrument();
     demo_apply();
 }
@@ -481,6 +606,154 @@ static void knob_turn(uint32_t k, int32_t e)
     }
 }
 
+/* ---- the Makam screen ---- */
+static void makam_open(void)
+{
+    ui.mk_from = ui.screen == SCR_DEMO ? SCR_DEMO : SCR_PLAY;
+    ui.pinned = 0;
+    enter(SCR_MAKAM);
+}
+
+static void makam_close(void)
+{
+    if (ui.mk_from == SCR_DEMO)
+        demo_open();
+    else
+        enter(SCR_PLAY);
+}
+
+static void makam_select(int32_t d)
+{
+    int32_t m = clamp((int32_t)tn.makam + d, 0, TN_NMAKAM - 1);
+    if (m == tn.makam)
+        return;
+    ui.dirty |= D_ITEM0 << tn.makam | D_ITEM0 << m;
+    tn.makam = (uint8_t)m;
+    tn.karar = 0;                        /* each makam on its own karar first */
+    tuning_changed();
+}
+
+static void karar_move(int32_t e, int by_perde)
+{
+    int32_t k = tn.karar;
+    if (tn_western()) {                  /* no karar: the ahenk transposes */
+        app_say("KARAR", "MAKAM ONLY");
+        return;
+    }
+    if (by_perde) {                      /* to the next perde up or down */
+        int32_t pos = tn_karar_pos(), i, best = pos;
+        for (i = 0; i < TN_NPERDE; i++) {
+            int32_t q = TN_PERDES[i].pos;
+            if (e > 0 ? q > pos && (best == pos || q < best) : q < pos && (best == pos || q > best))
+                best = q;
+        }
+        k += best - pos;
+    } else {
+        k += e;
+    }
+    k = clamp(k, -TN_KARAR_MAX, TN_KARAR_MAX);
+    if (k == tn.karar)
+        return;
+    tn.karar = (int16_t)k;
+    tuning_changed();
+}
+
+static void ahenk_move(int32_t e, int semis)
+{
+    if (semis)
+        tn.ahenk_s = (int8_t)clamp(tn.ahenk_s + e, -TN_AHENK_S_MAX, TN_AHENK_S_MAX);
+    else
+        tn.ahenk_c = (int16_t)clamp(tn.ahenk_c + e, -TN_AHENK_C_MAX, TN_AHENK_C_MAX);
+    tuning_changed();
+}
+
+static void makam_knob(uint32_t k, int32_t e)
+{
+    if (ui.sel_held)
+        ui.sel_turned = 1;
+    if (k == EN_K1 || k == EN_SELECT || k == EN_PRESET) {
+        makam_select(e > 0 ? 1 : -1);
+    } else if (k == EN_K2 || k == EN_K3) {
+        if (ui.sel_held)
+            ahenk_move(e > 0 ? 1 : -1, k == EN_K3);
+        else
+            karar_move(e > 0 ? (k == EN_K2 && e > 1 ? 2 : 1) : (k == EN_K2 && e < -1 ? -2 : -1), k == EN_K3);
+    } else if (k == EN_K4) {
+        int32_t v = clamp((int32_t)tn.drone_lvl + (e > 1 || e < -1 ? e * 2 : e), 0, 100);
+        char t[12];
+        tn.drone_lvl = (uint8_t)v;
+        kv_part_gain(DRONE_PART, v * 41);
+        num_text(t, v, 0);
+        app_say("DRONE", t);
+        ui.dirty |= D_KNOB0;
+    }
+}
+
+static void makam_button(uint32_t b)
+{
+    switch (b) {
+    case B_HOME:
+        makam_close();
+        break;
+    case B_EDIT:
+        tn.mode = (uint8_t)((tn.mode + 1u) % TN_NMODE);
+        tuning_modes();
+        app_say("TUNING", MODE_NAME[tn.mode]);
+        break;
+    case B_FX:
+        tn.drone = !tn.drone;
+        drone_apply();
+        ui.dirty |= D_KNOB0;
+        break;
+    case B_ENV:
+        tn.drone5 = !tn.drone5;
+        if (tn.drone)
+            drone_notes();
+        ui.dirty |= D_KNOB0;
+        break;
+    case B_LFO:
+        tn.drone_inst = (uint8_t)((tn.drone_inst + 1u) % KV_MELODIC);
+        if (tn.drone)
+            drone_apply();
+        ui.dirty |= D_KNOB0;
+        break;
+    case B_REC:
+        memset(tn.edit[tn.makam], 0, sizeof tn.edit[tn.makam]);
+        tuning_changed();
+        app_say("PERDE", "RESET");
+        break;
+    default:
+        break;
+    }
+}
+
+/* ---- perde mode: a held key + K1 ---- */
+static void perde_turn(int32_t e)
+{
+    int32_t deg, v;
+    int black;
+    int8_t *ed;
+    tn_key_degree(ui.key_semis[ui.last_key], &deg, &black);
+    ed = tn_edit_of(deg, black);
+    v = clamp(*ed + (e > 0 ? 1 : -1), -TN_EDIT_MAX, TN_EDIT_MAX);
+    ui.perde_until = plat_ms() + 1500u;
+    if (!ui.perde_on) {
+        ui.perde_on = 1;
+        ui.dirty |= D_PERDE;
+    }
+    if (v == *ed)
+        return;
+    *ed = (int8_t)v;
+    tuning_changed();
+}
+
+static void perde_end(void)
+{
+    ui.perde_on = 0;
+    ui.perde_until = 0;
+    ui.dirty |= D_KNOB0 | D_KNOB0 << 1 | D_KNOB0 << 2 | D_KNOB0 << 3;
+}
+
 static void browse_move(int32_t d)
 {
     int32_t s = clamp((int32_t)ui.sel + d, 0, KV_NINST - 1);
@@ -515,12 +788,27 @@ static void button(uint32_t b)
             pl_nudge(b == B_OCTUP ? 400 : -400);
             ui.dirty |= D_HEADER;
             break;
+        case B_SEL:
+            makam_open();
+            break;
         default:
             break;
         }
         return;
     }
+    if (ui.screen == SCR_MAKAM && b != B_PLAY && b != B_SAVE && b != B_OCTDN && b != B_OCTUP && b != B_GLO) {
+        if (b == B_SEL) {                /* SEL: back when let go without a knob turned (held: the ahenk) */
+            ui.sel_held = 1;
+            ui.sel_turned = 0;
+        } else {
+            makam_button(b);
+        }
+        return;
+    }
     switch (b) {
+    case B_SEL:
+        makam_open();
+        break;
     case B_PLAY:
         if (ui.screen == SCR_DEMO) {
             if (pl.playing || pl.req_start)
@@ -599,8 +887,12 @@ static void input(void)
                     ui.pad_flash[p] = now + 80u;
                     ui.dirty |= D_ITEM0 << p;
                 }
-            } else {
-                kv_note_on(k, key_pitch(note + 12 * set.octave), vel);
+            } else {                     /* the makam's degree for this key (tuning.c) */
+                int32_t semis = note - 60 + 12 * set.octave;
+                tn_pitch_t tp = tn_key(semis);
+                ui.key_semis[k] = (int8_t)semis;
+                ui.last_key = (int8_t)k;
+                kv_note_on_t(k, tp.pitch, tp.dtet, vel);
             }
         } else if (!(keys & bit) && (ui.keys & bit) && set.inst != KV_KIT) {   /* pads are one-shots */
             kv_note_off(k);
@@ -616,6 +908,19 @@ static void input(void)
         }
     if ((btn ^ ui.btn) >> B_GLO & 1u)
         ui.dirty |= D_HEADER;
+    if (!(btn >> B_SEL & 1u) && ui.sel_held) {   /* SEL let go on the Makam screen */
+        ui.sel_held = 0;
+        if (!ui.sel_turned && ui.screen == SCR_MAKAM)
+            makam_close();
+    }
+    if (ui.last_key >= 0 && !(keys >> ui.last_key & 1u)) {   /* the key let go: perde mode ends */
+        ui.last_key = -1;
+        for (k = 0; k < NKEYS; k++)      /* (another still held: it becomes the one) */
+            if (keys >> k & 1u)
+                ui.last_key = (int8_t)k;
+        if (ui.last_key < 0 && ui.perde_on)
+            perde_end();
+    }
     ui.keys = keys;
     ui.btn = btn;
     for (k = 0; k < NE; k++) {
@@ -628,6 +933,14 @@ static void input(void)
         if (ui.screen == SCR_DEMO) {
             if (k >= EN_K1 && k <= EN_K4)
                 demo_knob(k - EN_K1, e);
+            continue;
+        }
+        if (ui.screen == SCR_MAKAM) {
+            makam_knob(k, e);
+            continue;
+        }
+        if (ui.screen == SCR_PLAY && k == EN_K1 && ui.last_key >= 0 && set.inst != KV_KIT && !tn_western()) {
+            perde_turn(e);               /* a key held: K1 moves its perde */
             continue;
         }
         if (ui.screen == SCR_BROWSE && (k == EN_K1 || k == EN_SELECT || k == EN_PRESET)) {
@@ -648,6 +961,13 @@ static void input(void)
                     pads |= 1u << k;
         if (ui.screen == SCR_BROWSE)
             lit |= 1u << B_HOME;
+        if (ui.screen == SCR_MAKAM) {
+            lit |= 1u << B_SEL;
+            if (tn.drone)
+                lit |= 1u << B_FX;
+            if (tn.drone5)
+                lit |= 1u << B_ENV;
+        }
         if (ui.screen == SCR_MORPH && ui.pinned)
             lit |= 1u << B_EDIT;
         if (set.octave < 0)
@@ -721,6 +1041,14 @@ void app_frame(void)
     }
     if (ui.screen == SCR_MORPH && !ui.pinned && now >= ui.ovl_until)
         enter(SCR_PLAY);
+    if (ui.perde_on && (now >= ui.perde_until || ui.screen != SCR_PLAY))
+        perde_end();
+    if (ui.drone_at && now >= ui.drone_at) {
+        ui.drone_at = 0;
+        drone_notes();
+    }
+    if (tn.drone)                        /* the drone's morph: the keyboard's (FOLLOW tunes it with K4) */
+        kv_part_morph(DRONE_PART, drone_morph());
     for (i = 0; i < KV_PADS; i++)        /* a pad's flash ends */
         if (ui.pad_flash[i] && now >= ui.pad_flash[i]) {
             ui.pad_flash[i] = 0;
@@ -781,6 +1109,7 @@ void app_frame(void)
 
 #ifdef PLAT_HOST
 #include <string.h>
+#include <stdlib.h>
 int app_expect(const char *what, int *got)
 {
     if (!strcmp(what, "inst"))
@@ -823,6 +1152,28 @@ int app_expect(const char *what, int *got)
         *got = pl.late_min >= 0 && pl.late_max < 32 && pl.late_max >= pl.late_min;
     else if (!strcmp(what, "keys_notes"))
         *got = (int)kv_part_notes(0);
+    else if (!strcmp(what, "makam"))
+        *got = tn.makam;
+    else if (!strcmp(what, "karar"))      /* the karar, commas from Rast */
+        *got = tn_karar_pos();
+    else if (!strcmp(what, "tmode"))
+        *got = tn.mode;
+    else if (!strcmp(what, "drone"))
+        *got = tn.drone;
+    else if (!strcmp(what, "drone_notes"))
+        *got = (int)kv_part_notes(DRONE_PART);
+    else if (!strcmp(what, "blend0"))     /* the keyboard's tuning blend: 0 makam .. 32768 12-TET */
+        *got = kv_tune_blend(0);
+    else if (!strncmp(what, "lane_blend", 10))   /* lane_blendN: the demo lane N's tuning blend */
+        *got = kv_tune_blend(PL_PART0 + (uint32_t)atoi(what + 10));
+    else if (!strcmp(what, "perde_on"))
+        *got = ui.perde_on;
+    else if (!strcmp(what, "edits"))
+        *got = (int)tn_edits();
+    else if (!strncmp(what, "kp", 2))     /* kpK: key K's pitch as it sounds, cents x 10 from MIDI 0 */
+        *got = (int)(((int64_t)kv_sounding_pitch(0, (uint32_t)atoi(what + 2)) * 12000) >> 24);
+    else if (!strncmp(what, "dp", 2))     /* dpN: the drone's note N (0 karar, 1 fifth), as kpK */
+        *got = (int)(((int64_t)kv_sounding_pitch(DRONE_PART, (uint32_t)atoi(what + 2)) * 12000) >> 24);
     else
         return 0;
     return 1;

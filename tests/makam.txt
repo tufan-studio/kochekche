@@ -1,0 +1,250 @@
+# Kochekche Phase 3: the Makam screen, karar, ahenk, drone, perde mode, the tuning modes, the demo.
+#   ./build.sh --host && app/build/host/kochekche_host tests/makam.txt makam
+# (The intonation itself, measured from the sound: tools/makam_check.py.)
+# Pitches: kpK / dpN are cents x 10 from MIDI 0 (Rast = G3 = 55000).
+wait 300
+tap FX
+wait 300
+expect screen 1
+expect makam 1
+expect tmode 2
+shot 1-play-rast.png
+# the Makam screen: SEL; the list with K1
+tap SEL
+wait 50
+expect screen 5
+shot 2-makam-rast.png
+turn K1 1
+wait 30
+turn K1 1
+wait 30
+turn K1 1
+wait 30
+expect makam 4
+expect karar 9
+shot 3-makam-hicaz.png
+turn K1 1
+wait 30
+turn K1 1
+wait 30
+turn K1 1
+wait 30
+turn K1 1
+wait 30
+expect makam 8
+shot 4-makam-saba.png
+turn K1 1
+wait 30
+expect makam 9
+expect karar 17
+shot 5-makam-segah.png
+turn K1 5
+wait 30
+expect makam 9
+# the karar: K2 by commas, K3 by perdes
+turn K2 1
+wait 30
+expect karar 18
+turn K3 1
+wait 30
+expect karar 19
+turn K3 -1
+wait 30
+expect karar 18
+# the ahenk: SEL held + K2 / K3; SEL let go after a turn stays here
+press SEL
+wait 30
+turn K2 1
+wait 30
+turn K3 -1
+wait 30
+release SEL
+wait 50
+expect screen 5
+shot 6-makam-ahenk.png
+press SEL
+wait 30
+turn K2 -1
+wait 30
+turn K3 1
+wait 30
+release SEL
+wait 50
+expect screen 5
+# the drone: FX on (Mey, the karar an octave down), ENV its fifth
+tap FX
+wait 100
+expect drone 1
+expect drone_notes 1
+expect dp0 >47065
+expect dp0 <47085
+tap ENV
+wait 100
+expect drone_notes 2
+turn K4 -10
+wait 30
+shot 7-makam-drone.png
+# the tuning mode: EDIT cycles FOLLOW -> MAKAM -> 12-TET -> FOLLOW
+tap EDIT
+wait 30
+expect tmode 0
+shot 8-makam-mode.png
+# back: SEL tapped
+tap SEL
+wait 50
+expect screen 1
+wait 1100
+shot 9-play-segah-drone.png
+# a key: Segah's E is Neva (+ the karar's comma)
+key 11 down 100
+wait 200
+expect kp11 >62235
+expect kp11 <62255
+# perde mode: K1 with the key held, two commas up
+turn K1 1
+wait 30
+turn K1 1
+wait 60
+expect perde_on 1
+expect edits 1
+expect kp11 >62688
+expect kp11 <62708
+shot 10-perde.png
+key 11 up
+wait 60
+expect perde_on 0
+# the edit stays, for the key again
+key 11 down 100
+wait 200
+expect kp11 >62688
+expect kp11 <62708
+key 11 up
+wait 60
+# a retune under held keys and the drone: the karar back down a comma
+key 11 down 100
+wait 100
+tap SEL
+wait 30
+turn K2 -1
+wait 60
+expect karar 17
+expect dp0 >46839
+expect dp0 <46859
+# REC resets the perde edits (Neva again)
+tap REC
+wait 60
+expect edits 0
+expect kp11 >62008
+expect kp11 <62028
+key 11 up
+tap SEL
+wait 50
+# 12-TET: the keyboard blends fully tempered
+tap SEL
+wait 30
+tap EDIT
+wait 30
+expect tmode 1
+tap SEL
+wait 50
+key 11 down 100
+wait 200
+expect blend0 32768
+expect kp11 >61990
+expect kp11 <62010
+key 11 up
+wait 50
+# FOLLOW again
+tap SEL
+wait 30
+tap EDIT
+wait 30
+expect tmode 2
+# the drone off
+tap FX
+wait 1500
+expect drone 0
+expect drone_notes 0
+tap SEL
+wait 50
+# the demo from Makam: PLAY plays it; SEL there opens Makam, SEL back to the demo
+tap PLAY
+wait 300
+expect screen 4
+expect playing 1
+expect lane_blend0 32768
+tap SEL
+wait 30
+tap EDIT
+wait 60
+expect tmode 0
+expect lane_blend0 0
+tap EDIT
+wait 30
+tap EDIT
+wait 30
+expect tmode 2
+tap SEL
+wait 50
+expect screen 4
+tap SEL
+wait 50
+expect screen 5
+tap SEL
+wait 50
+expect screen 4
+expect playing 1
+tap PLAY
+wait 50
+expect playing 0
+# WESTERN: the list's top; every key its own note, 12-TET, whatever the tuning mode
+tap SEL
+wait 30
+turn K1 -1
+wait 30
+turn K1 -1
+wait 30
+turn K1 -1
+wait 30
+turn K1 -1
+wait 30
+turn K1 -1
+wait 30
+turn K1 -1
+wait 30
+turn K1 -1
+wait 30
+turn K1 -1
+wait 30
+turn K1 -1
+wait 30
+expect makam 0
+shot 11-makam-western.png
+tap SEL
+wait 50
+expect screen 4
+tap HOME
+wait 1100
+expect screen 1
+shot 12-play-western.png
+key 7 down 100
+wait 200
+expect kp7 >59990
+expect kp7 <60010
+key 7 up
+wait 50
+key 8 down 100
+wait 200
+expect kp8 >60990
+expect kp8 <61010
+key 8 up
+wait 50
+key 26 down 100
+wait 200
+expect kp26 >78990
+expect kp26 <79010
+turn K1 1
+wait 60
+expect perde_on 0
+key 26 up
+wait 50
