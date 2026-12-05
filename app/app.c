@@ -27,11 +27,21 @@
  *                   K2 the karar by commas, K3 by perdes; held SEL + K2 / K3: the ahenk (commas / semitones);
  *                   K4 the drone's level; EDIT the tuning (MAKAM / 12-TET / FOLLOW); FX the drone on / off;
  *                   ENV its fifth; LFO its instrument; REC resets the makam's perde edits; SEL or HOME back
- * ARP, SEQ and ALGO are left free for the later phases (SEQ: the usul sequencer). */
+ * Phase 4, the usul sequencer (seq.c, on the one clock: clock.c) and Davul-Zurna (docs/UI_SPEC.md 9..11):
+ *   SEQ (let go)    the Sequencer screen in / out. There: PLAY play / stop; REC live record (GLO + REC quantize);
+ *                   EDIT the focus PLAY / STEP / CHAIN; ENV the track; ALGO its instrument; FX the usul picker;
+ *                   LFO clear the track (GLO + LFO the pattern); ARP copy (GLO + ARP paste); SAVE the patterns;
+ *                   SELECT the pattern (STEP: the step; CHAIN: the slot); PRESET the tempo (CHAIN: the slot's
+ *                   pattern); K1 cycles, K2 aksak feel, K3 variation (STEP: length, velocity, glide; CHAIN: K1 loop);
+ *                   K4 MORPH on every part
+ *   SEQ held + PLAY Davul-Zurna: keys a zurna, the davul the usul; SELECT usul, PRESET tempo, K1 variation, K2 fill,
+ *                   K3 feel, K4 morph, FX the mey drone, PLAY the davul, HOME (or SEQ) out */
 #include "fastmath.h"
 #include "dsp/kvoice.h"
+#include "clock.c"
 #include "tuning.c"
 #include "player.c"
+#include "seq.c"
 
 /* ------------------------------------------------------------------------------------- settings --- */
 #define SET_MAGIC 0x4B434B31u            /* "KCK1" */
@@ -71,7 +81,7 @@ static void settings_load(void)
 }
 
 /* ------------------------------------------------------------------------------------- UI state --- */
-enum { SCR_SPLASH, SCR_PLAY, SCR_BROWSE, SCR_MORPH, SCR_DEMO, SCR_MAKAM };
+enum { SCR_SPLASH, SCR_PLAY, SCR_BROWSE, SCR_MORPH, SCR_DEMO, SCR_MAKAM, SCR_SEQ, SCR_USUL, SCR_DZ };
 enum {                                   /* the regions of the screen shown (dirty bits) */
     D_HEADER = 1u << 0, D_TITLE = 1u << 1, D_MORPH = 1u << 2, D_FOOTER = 1u << 3,
     D_KNOB0 = 1u << 4,                   /* .. 1u << 7 */
@@ -116,6 +126,32 @@ static struct {
 } demo = {{50, 50, 50}, 50, {0}, {0}, {0}, 0xFFFFFFFFu, 0, 0, 0};
 
 static void splash_end(void);
+
+/* the sequencer's screens (seq.c): what they show and edit (not saved: the patterns are) */
+enum { SF_PLAY, SF_STEP, SF_CHAIN };     /* the Sequencer screen's focus (EDIT cycles it) */
+static struct {
+    uint8_t view_pat, view_cyc, track, focus, rec, usul_sel, chain_slot;
+    uint32_t cursor;                     /* step entry: the step (of the pattern, every cycle) */
+    int32_t head;                        /* the step playing in the shown cycle (-1: none) */
+    uint8_t morph;                       /* K4 on the sequencer's screens: every part (0: Halk) */
+    uint8_t seq_held, seq_used;          /* SEQ held; PLAY pressed meanwhile (Davul-Zurna) */
+    uint8_t clip_ok, save_pending;
+    uint8_t len, vel;                    /* step entry: the next note's length and velocity */
+    uint8_t step_keys;                   /* step entry: keys held (the cursor moves when all are let go) */
+    uint8_t mk_back;                     /* the Makam screen came from here */
+    /* a held key on these screens */
+    uint8_t kvoice[32];                  /* its voice + 1 (0: not one of these) */
+    int8_t kdeg[32];
+    uint8_t kblack[32], kvel[32], kfrac[32], klive[32];
+    uint8_t kps[32];
+    uint32_t ktot[32];                   /* sq.steps_total at the press */
+    uint32_t hdr_seen, owner_seen, info_seen, rows_seen;
+} sqe;
+static sq_pat_t sq_clip;
+static struct {                          /* Davul-Zurna's screen */
+    int32_t head;
+    uint32_t stroke_seen, flash_t, flash_lv, flash_shown, info_seen;
+} dz = {-1, 0, 0, 0, 0, 0};
 
 #define DRONE_PART (KV_PARTS - 1u)
 static const char *const MODE_NAME[TN_NMODE] = {"MAKAM", "12-TET", "FOLLOW"};
@@ -204,6 +240,7 @@ static void st_draw(const char *tail)    /* the status, right-aligned: dim part,
 }
 static void st_play(void) { st_draw(0); }
 static void st_makam(void) { st_draw(0); }
+static void seq_header(void);
 static void st_kit(void) { st_draw(plat_ms() < ui.msg_until || (ui.btn >> B_GLO & 1u) ? 0 : " - KEYS C-G"); }
 static void st_demo(void)                /* the tempo first (key colour), then BPM and the meter */
 {
@@ -348,6 +385,45 @@ static void draw_dirty(void)
         if (d & D_FOOTER)
             makam_footer();
         break;
+    case SCR_SEQ:
+        if (d & D_HEADER)
+            seq_header();
+        if (d & D_PROG)
+            seq_playhead();
+        for (i = 0; i < SQ_NTR; i++)
+            if (d & (D_ITEM0 << i))
+                seq_row(i);
+        if (d & D_TITLE)
+            seq_info();
+        if (d & D_FOOTER)
+            seq_footer();
+        break;
+    case SCR_USUL:
+        if (d & D_HEADER)
+            header("USUL", st_play);
+        for (i = 0; i < SQ_NUSUL; i++)
+            if (d & (D_ITEM0 << i))
+                usul_row(i);
+        if (d & D_FOOTER)
+            usul_footer();
+        break;
+    case SCR_DZ:
+        if (d & D_HEADER) {
+            hdr_badge = tn.drone ? "MEY" : 0;
+            header("DAVUL-ZURNA", st_seq);
+            hdr_badge = 0;
+        }
+        if (d & D_TITLE)
+            dz_names();
+        if (d & (D_TITLE | D_ACT0))
+            dz_flash(dz.flash_shown);
+        if (d & D_MORPH)
+            dz_usul();
+        if (d & D_KNOB0)
+            dz_info();
+        if (d & D_FOOTER)
+            dz_footer();
+        break;
     case SCR_MORPH:
         if (d & D_OHEAD)
             ovl_header();
@@ -425,8 +501,11 @@ static void tuning_modes(void)
     uint32_t p;
     kv_part_tuning(0, tn.mode);
     kv_part_tuning(DRONE_PART, tn.mode);
-    for (p = PL_PART0; p < PL_PART0 + PL_LANES; p++)
-        kv_part_tuning(p, tn.mode == TN_MAKAM ? KV_TUNE_MAKAM : KV_TUNE_TET);
+    for (p = PL_PART0; p < PL_PART0 + PL_LANES; p++)   /* the sequencer's parts: degrees, as the keys */
+        kv_part_tuning(p, ck.owner != CK_DEMO && p <= 3u ? tn.mode
+                          : tn.mode == TN_MAKAM ? KV_TUNE_MAKAM : KV_TUNE_TET);
+    if (ui.screen == SCR_DZ)
+        kv_part_tuning(0, TN_MAKAM);     /* Davul-Zurna's zurna: the makam's own */
 }
 
 static void drone_retune(void)
@@ -440,7 +519,14 @@ static void drone_retune(void)
     }
 }
 
-static int32_t drone_morph(void) { return (ui.screen == SCR_DEMO ? demo.morph : set.morph[set.inst]) * 10; }
+static int32_t drone_morph(void)
+{
+    if (ui.screen == SCR_DEMO)
+        return demo.morph * 10;
+    if (ui.screen == SCR_SEQ || ui.screen == SCR_USUL || ui.screen == SCR_DZ)
+        return sqe.morph * 10;
+    return set.morph[set.inst] * 10;
+}
 
 /* the drone (re)started: its part now, its notes a moment later (a part being reassigned fades out first) */
 static void drone_apply(void)
@@ -496,8 +582,13 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     uint32_t pkt, i;
     int port;
     float g = (float)master_q12 / 4096.0f;
-    while (plat_midi_in(&pkt, &port))    /* MIDI in: notes on the current instrument */
-        kv_midi((pkt >> 8) & 0xFFu, (pkt >> 16) & 0x7Fu, pkt >> 24);
+    while (plat_midi_in(&pkt, &port)) {  /* MIDI in: notes on the current instrument; the clock (clock.c) */
+        uint32_t st = (pkt >> 8) & 0xFFu;
+        if (st >= 0xF8u)
+            ck_midi_in(st);
+        else
+            kv_midi(st, (pkt >> 16) & 0x7Fu, pkt >> 24);
+    }
     kv_render(buf, n);
     for (i = 0; i < n; i++) {
         float x = buf[i], y;
@@ -524,6 +615,11 @@ void app_init(void)
     ui.last_key = -1;
     kv_init();
     pl_init();
+    sq_init();
+    sq_load();
+    sqe.head = -1;
+    sqe.len = 1;
+    sqe.owner_seen = 0xFFu;
     tuning_modes();
     apply_instrument();
     demo_apply();
@@ -609,7 +705,7 @@ static void knob_turn(uint32_t k, int32_t e)
 /* ---- the Makam screen ---- */
 static void makam_open(void)
 {
-    ui.mk_from = ui.screen == SCR_DEMO ? SCR_DEMO : SCR_PLAY;
+    ui.mk_from = ui.screen == SCR_DEMO || ui.screen == SCR_SEQ || ui.screen == SCR_DZ ? ui.screen : SCR_PLAY;
     ui.pinned = 0;
     enter(SCR_MAKAM);
 }
@@ -618,6 +714,8 @@ static void makam_close(void)
 {
     if (ui.mk_from == SCR_DEMO)
         demo_open();
+    else if (ui.mk_from == SCR_SEQ || ui.mk_from == SCR_DZ)
+        enter(ui.mk_from);
     else
         enter(SCR_PLAY);
 }
@@ -772,8 +870,758 @@ static void instrument_step(int32_t d)
     enter(SCR_PLAY);
 }
 
+/* ---- the sequencer's screens (seq.c; UI_SPEC.md 9..11) ---- */
+#define SEQ_ROWS (D_ITEM0 | D_ITEM0 << 1 | D_ITEM0 << 2 | D_ITEM0 << 3)
+static const int8_t PAD_OF_KEY[12] = {0, 1, 2, 3, 4, 5, 6, 7, -1, -1, -1, -1};
+
+static sq_pat_t *seq_pat(void) { return &sq_pats[sqe.view_pat]; }
+static int seq_screen(void) { return ui.screen == SCR_SEQ || ui.screen == SCR_USUL || ui.screen == SCR_DZ; }
+
+/* the knobs and morph of the sequencer's parts (K4 on its screens: every part, the keys' too) */
+static void seq_apply(void)
+{
+    const sq_pat_t *p = &sq_pats[sq.playing ? sq.pat : sqe.view_pat];
+    uint32_t i, k;
+    for (i = 0; i < 3u; i++) {
+        for (k = 0; k < 3u; k++)
+            kv_part_knob(i + 1u, k, kv_info(p->inst[i] % KV_MELODIC)->knob[k]);
+        kv_part_morph(i + 1u, sqe.morph * 10);
+    }
+    for (k = 0; k < 3u; k++)
+        kv_part_knob(SQ_PART(TR_PERC), k, kv_kit()->knob[k]);
+    kv_part_morph(SQ_PART(TR_PERC), sqe.morph * 10);
+    if (ui.screen == SCR_DZ)
+        kv_set_morph(sqe.morph * 10);
+}
+
+/* the pattern's parts set from here when nothing plays them (the keys audition the tracks) */
+static void seq_parts(void)
+{
+    if (!sq.playing && ck.owner != CK_DEMO) {
+        sq_parts_main(seq_pat());
+        seq_apply();
+    }
+}
+
+static void seq_label(char *out, int32_t avail)   /* "USUL - AKSAK 9/8 2+2+2+3", shortened to fit */
+{
+    const sq_usul_t *u = &SQ_USULS[(ui.screen == SCR_DZ ? &sq_pats[SQ_DZ] : seq_pat())->usul];
+    char t[8], g[12];
+    uint32_t i;
+    g[0] = 0;
+    for (i = 0; i < u->ngroups; i++) {
+        char d[3] = {'+', (char)('0' + u->groups[i]), 0};
+        cat(g, i ? d : d + 1);
+    }
+    out[0] = 0;
+    cat(out, "USUL - ");
+    cat(out, u->name);
+    cat(out, " ");
+    num_text(t, u->num, 0);
+    cat(out, t);
+    cat(out, "/");
+    num_text(t, u->den, 0);
+    cat(out, t);
+    if (kw(&PX8, out) + kw(&PX8, " ") + kw(&PX8, g) <= avail) {
+        cat(out, " ");
+        cat(out, g);
+    } else if (kw(&PX8, out) > avail) {
+        for (i = 0; out[i + 7u]; i++)    /* without "USUL - " */
+            out[i] = out[i + 7u];
+        out[i] = 0;
+    }
+}
+
+static void seq_status(char *key, char *dim)   /* the tempo (key colour), then BPM and the pattern */
+{
+    const sq_pat_t *p = ui.screen == SCR_DZ ? &sq_pats[SQ_DZ] : seq_pat();
+    uint32_t bpm = sq.playing && (ui.screen == SCR_DZ ? sq.pat == SQ_DZ : sq.pat == sqe.view_pat)
+                       ? (sq.bpm_shown + 50u) / 100u : p->bpm;
+    char t[8];
+    num_text(key, (int32_t)bpm, 0);
+    dim[0] = 0;
+    cat(dim, " BPM");
+    if (ui.screen != SCR_DZ) {
+        cat(dim, "  P");
+        num_text(t, sqe.view_pat + 1, 2);
+        cat(dim, t);
+    }
+}
+
+static void st_seq(void)
+{
+    char key[8], dim[16];
+    int32_t x;
+    if (plat_ms() < ui.msg_until || (ui.btn >> B_GLO & 1u)) {
+        st_draw(0);
+        return;
+    }
+    seq_status(key, dim);
+    x = 232 - kw(&VT16, key) - kw(&VT16, dim);
+    x = kt(x, 6, &VT16, key, K_TEXT);
+    kt(x, 6, &VT16, dim, K_DIM);
+}
+
+static void seq_header(void)
+{
+    char key[8], dim[16];
+    seq_status(key, dim);
+    seq_label(ui.hdr_label, 232 - kw(&VT16, key) - kw(&VT16, dim) - 16);
+    header(ui.hdr_label, st_seq);
+}
+
+static void seq_open(void)
+{
+    if (pl.playing || pl.req_start)      /* one transport: the demo gives way */
+        pl_stop();
+    ui.pinned = 0;
+    if (sqe.view_pat >= SQ_NPAT)
+        sqe.view_pat = 0;
+    enter(SCR_SEQ);
+    seq_parts();
+}
+
+static void seq_close(void)              /* back to Play (the sequencer plays on) */
+{
+    sqe.rec = 0;
+    enter(SCR_PLAY);
+    kv_set_morph(set.morph[set.inst] * 10);
+}
+
+static void seq_edited(uint32_t pat)
+{
+    sq_touch(pat);
+    ui.dirty |= SEQ_ROWS | D_TITLE;
+}
+
+static uint32_t seq_voice_of(uint32_t tr) { return tr == TR_LEAD ? V_LEAD : tr == TR_BASS ? V_BASS : V_SEC1; }
+
+static void seq_view_pattern(int32_t d)
+{
+    int32_t n = clamp((int32_t)sqe.view_pat + d, 0, SQ_NPAT - 1);
+    if (n == sqe.view_pat)
+        return;
+    sqe.view_pat = (uint8_t)n;
+    sqe.view_cyc = 0;
+    sqe.cursor = 0;
+    if (!sq.chain_on)
+        sq.want_pat = (uint8_t)n;        /* playing: from the cycle's end */
+    seq_parts();
+    ui.dirty |= D_ALL;
+}
+
+/* a key on the Sequencer screen: plays the track; records (live while playing, or at the step) */
+static void seq_key(uint32_t k, int down, uint32_t vel)
+{
+    sq_pat_t *p = seq_pat();
+    uint32_t tr = sqe.track, steps = sq_steps_of(p), id = 0x80u | k;
+    int live = sqe.rec && sq.playing && sq.pat == sqe.view_pat && sqe.focus == SF_PLAY;
+    int32_t note = 53 + (int32_t)k;
+    if (tr == TR_PERC) {
+        int32_t pad = PAD_OF_KEY[note % 12];
+        uint32_t ps, slot = 0;
+        if (!down || pad < 0)
+            return;
+        kv_part_pad(SQ_PART(TR_PERC), (uint32_t)pad, vel);
+        if (sqe.focus == SF_STEP) {
+            ps = sqe.cursor;
+        } else if (live) {
+            uint32_t f = sq.cur_frac;
+            ps = sq.cur_ps;
+            if (sq_g.quant ? f >= 128u : f >= 192u) {
+                ps = (ps + 1u) % steps;
+                sq.skip[0] = (uint8_t)(ps + 1u);   /* (heard now: not again from the step just ahead) */
+            } else if (!sq_g.quant && f >= 64u) {
+                slot = 1;                /* unquantized: on the step's half */
+            }
+        } else {
+            return;
+        }
+        sq_perc_own(p);
+        if (slot) {
+            p->perc[ps][1] = (uint8_t)(pad + 1);
+            if (!p->pvel[ps])
+                p->pvel[ps] = (uint8_t)vel;
+        } else {
+            p->perc[ps][0] = (uint8_t)(pad + 1);
+            p->pvel[ps] = (uint8_t)vel;
+        }
+        if (sqe.focus == SF_STEP) {
+            sqe.cursor = (sqe.cursor + 1u) % steps;
+            sqe.view_cyc = (uint8_t)(sqe.cursor / SQ_USULS[p->usul].num);
+        }
+        seq_edited(sqe.view_pat);
+        return;
+    }
+    if (down) {
+        int32_t deg, semis = note - 60 + 12 * set.octave;
+        int black;
+        uint32_t v = seq_voice_of(tr), j;
+        tn_pitch_t tp;
+        if (tr == TR_SECTION)            /* SECTION: the 2nd key held is its 2nd voice */
+            for (j = 0; j < 32u; j++)
+                if (sqe.kvoice[j] == V_SEC1 + 1u)
+                    v = V_SEC2;
+        tn_key_degree(semis, &deg, &black);
+        tp = tn_cell(deg, black, 0);
+        kv_part_note_on(SQ_PART(tr), id, tp.pitch, tp.dtet, vel);
+        sqe.kvoice[k] = (uint8_t)(v + 1u);
+        sqe.kdeg[k] = (int8_t)deg;
+        sqe.kblack[k] = (uint8_t)black;
+        sqe.kvel[k] = (uint8_t)vel;
+        sqe.klive[k] = (uint8_t)live;
+        if (live) {
+            sqe.kps[k] = (uint8_t)sq.cur_ps;
+            sqe.kfrac[k] = (uint8_t)sq.cur_frac;
+            sqe.ktot[k] = sq.steps_total;
+        }
+        if (sqe.focus == SF_STEP) {
+            sq_put(&p->note[v][sqe.cursor], deg, black, 0, sqe.len, vel, 0, 0);
+            sqe.step_keys++;
+            seq_edited(sqe.view_pat);
+        }
+        return;
+    }
+    if (!sqe.kvoice[k])
+        return;
+    {
+        uint32_t v = sqe.kvoice[k] - 1u;
+        kv_part_note_off(SQ_PART(tr), id);
+        sqe.kvoice[k] = 0;
+        if (sqe.focus == SF_STEP && sqe.step_keys) {
+            if (!--sqe.step_keys) {      /* all let go: the next step */
+                sqe.cursor = (sqe.cursor + sqe.len) % steps;
+                sqe.view_cyc = (uint8_t)(sqe.cursor / SQ_USULS[p->usul].num);
+                ui.dirty |= SEQ_ROWS | D_TITLE;
+            }
+        } else if (sqe.klive[k] && sq.playing) {   /* live: written now, its length as held */
+            uint32_t ps = sqe.kps[k], f0 = sqe.kfrac[k], nudge = 0, len;
+            int32_t held = (int32_t)((sq.steps_total - sqe.ktot[k]) * 256u + sq.cur_frac) - (int32_t)f0;
+            if (sq_g.quant) {
+                if (f0 >= 128u) {
+                    ps = (ps + 1u) % steps;
+                    sq.skip[1u + v] = (uint8_t)(ps + 1u);
+                }
+            } else {
+                nudge = f0 / 2u;
+            }
+            len = (uint32_t)((held + 128) / 256);
+            len = len < 1u ? 1u : len > steps ? steps : len;
+            sq_put(&p->note[v][ps], sqe.kdeg[k], sqe.kblack[k], 0, len, sqe.kvel[k], 0, nudge);
+            seq_edited(sqe.view_pat);
+        }
+    }
+}
+
+/* step entry's knobs on the note at the cursor: K1 length, K2 velocity, K3 glide (the PERC track: velocity, double) */
+static void seq_step_knob(uint32_t k, int32_t e)
+{
+    sq_pat_t *p = seq_pat();
+    uint32_t c = sqe.cursor, steps = sq_steps_of(p), v, n;
+    char t[12];
+    if (sqe.track == TR_PERC) {
+        if (!p->custom || !p->perc[c][0])
+            return;
+        if (k == 1u) {
+            p->pvel[c] = (uint8_t)clamp(p->pvel[c] + e * 4, 1, 127);
+            num_text(t, p->pvel[c], 0);
+            app_say("VELOCITY", t);
+        } else if (k == 2u) {
+            p->perc[c][1] = e > 0 ? p->perc[c][0] : 0;
+            app_say("DOUBLE", e > 0 ? "ON" : "OFF");
+        }
+        seq_edited(sqe.view_pat);
+        return;
+    }
+    for (n = 0, v = seq_voice_of(sqe.track); v <= (sqe.track == TR_SECTION ? V_SEC2 : seq_voice_of(sqe.track)); v++) {
+        sq_note_t *nt = &p->note[v][c];
+        if (!nt->len)
+            continue;
+        n++;
+        if (k == 0u) {
+            nt->len = (uint8_t)clamp(nt->len + (e > 0 ? 1 : -1), 1, (int32_t)steps);
+            sqe.len = nt->len;
+        } else if (k == 1u) {
+            nt->velg = (uint8_t)((nt->velg & 128u) | (uint32_t)clamp((nt->velg & 127) + e * 4, 1, 127));
+        } else {
+            nt->velg = (uint8_t)((nt->velg & 127u) | (e > 0 ? 128u : 0u));
+        }
+    }
+    if (!n && k == 0u) {                 /* no note: the next one's length */
+        sqe.len = (uint8_t)clamp(sqe.len + (e > 0 ? 1 : -1), 1, (int32_t)steps);
+        num_text(t, sqe.len, 0);
+        app_say("LENGTH", t);
+    }
+    seq_edited(sqe.view_pat);
+}
+
+static void seq_knob(uint32_t k, int32_t e)
+{
+    sq_pat_t *p = seq_pat();
+    int32_t d = e > 0 ? 1 : -1, fast = e > 1 || e < -1;
+    char t[12];
+    if (k == EN_K4) {                    /* the morph: every part, live */
+        int32_t nv = clamp(sqe.morph + (fast ? e * 2 : e), 0, 100);
+        sqe.morph = (uint8_t)nv;
+        seq_apply();
+        num_text(t, nv, 0);
+        app_say("MORPH", t);
+        return;
+    }
+    if (sqe.focus == SF_STEP) {
+        if (k == EN_SELECT) {
+            uint32_t steps = sq_steps_of(p);
+            sqe.cursor = (sqe.cursor + steps + (uint32_t)d) % steps;
+            sqe.view_cyc = (uint8_t)(sqe.cursor / SQ_USULS[p->usul].num);
+            ui.dirty |= SEQ_ROWS | D_TITLE;
+        } else if (k == EN_PRESET) {
+            seq_view_pattern(d);
+        } else if (k >= EN_K1 && k <= EN_K3) {
+            seq_step_knob(k - EN_K1, d);
+        } else if (k == EN_ALGO) {
+            sqe.track = (uint8_t)((sqe.track + SQ_NTR + (uint32_t)d) % SQ_NTR);
+            ui.dirty |= SEQ_ROWS | D_TITLE;
+        }
+        return;
+    }
+    if (sqe.focus == SF_CHAIN) {
+        if (k == EN_SELECT) {
+            sqe.chain_slot = (uint8_t)clamp(sqe.chain_slot + d, 0, SQ_NPAT - 1);
+        } else if (k == EN_PRESET) {
+            sq_g.chain[sqe.chain_slot] = (uint8_t)clamp(sq_g.chain[sqe.chain_slot] + d, 0, SQ_NPAT);
+            sq_dirty |= 1u;
+        } else if (k == EN_K1) {
+            sq_g.loop = d > 0;
+            sq_dirty |= 1u;
+        }
+        ui.dirty |= D_TITLE;
+        return;
+    }
+    switch (k) {
+    case EN_SELECT:
+        seq_view_pattern(d);
+        break;
+    case EN_PRESET:                      /* the tempo (from the cycle's end: the clock reads it there) */
+        p->bpm = (uint16_t)clamp(p->bpm + (fast ? e * 2 : d), SQ_BPM_MIN, (int32_t)sq_bpm_max(p));
+        sq_touch(sqe.view_pat);
+        ui.dirty |= D_HEADER;
+        break;
+    case EN_ALGO:                        /* the track's instrument (PERC: darbuka / davul) */
+        if (sqe.track == TR_PERC) {
+            p->drum = d > 0 ? SQ_DAVUL : SQ_DARBUKA;
+            p->custom = 0;
+        } else {
+            p->inst[sqe.track - 1u] = (uint8_t)((p->inst[sqe.track - 1u] + KV_MELODIC + (uint32_t)d) % KV_MELODIC);
+        }
+        seq_parts();
+        seq_edited(sqe.view_pat);
+        break;
+    case EN_K1:
+        p->cycles = (uint8_t)clamp(p->cycles + d, 1, SQ_MAXCYC);
+        num_text(t, p->cycles, 0);
+        app_say("CYCLES", t);
+        if (sqe.view_cyc >= p->cycles)
+            sqe.view_cyc = 0;
+        seq_edited(sqe.view_pat);
+        break;
+    case EN_K2:                          /* the aksak feel: the long beat's length */
+        p->feel = (uint8_t)clamp(p->feel + (fast ? e * 2 : d), 0, 100);
+        num_text(t, p->feel, 0);
+        app_say("AKSAK FEEL", t);
+        seq_edited(sqe.view_pat);
+        ui.dirty |= D_PROG;
+        break;
+    case EN_K3:
+        p->var = (uint8_t)clamp(p->var + d, 0, 2);
+        app_say("VARIATION", p->var ? (p->var == 1u ? "1" : "2") : "BASE");
+        seq_edited(sqe.view_pat);
+        break;
+    default:
+        break;
+    }
+}
+
+static void seq_play(void)
+{
+    if (sq.playing || sq.req_start) {
+        sq_stop();
+    } else {
+        sq.chain_on = sqe.focus == SF_CHAIN && sq_g.chain[0];
+        sq.want_pat = sqe.view_pat;
+        sq_start();
+    }
+    ui.dirty |= D_FOOTER | D_HEADER;
+}
+
+static void seq_button(uint32_t b)
+{
+    sq_pat_t *p = seq_pat();
+    int glo = ui.btn >> B_GLO & 1u;
+    uint32_t v;
+    switch (b) {
+    case B_HOME:
+        seq_close();
+        break;
+    case B_PLAY:
+        seq_play();
+        break;
+    case B_EDIT:
+        sqe.focus = (uint8_t)((sqe.focus + 1u) % 3u);
+        if (sqe.focus == SF_STEP) {
+            sqe.rec = 0;
+            sqe.cursor = sqe.view_cyc * SQ_USULS[p->usul].num;
+            if (!sqe.len)
+                sqe.len = 1;
+        }
+        ui.dirty |= SEQ_ROWS | D_TITLE | D_FOOTER;
+        break;
+    case B_ENV:
+        sqe.track = (uint8_t)((sqe.track + 1u) % SQ_NTR);
+        ui.dirty |= SEQ_ROWS | D_TITLE;
+        break;
+    case B_REC:
+        if (sqe.focus == SF_STEP) {      /* the step's note deleted */
+            if (sqe.track == TR_PERC) {
+                sq_perc_own(p);
+                p->perc[sqe.cursor][0] = p->perc[sqe.cursor][1] = 0;
+            } else {
+                for (v = seq_voice_of(sqe.track); v <= (sqe.track == TR_SECTION ? V_SEC2 : seq_voice_of(sqe.track)); v++)
+                    p->note[v][sqe.cursor].len = 0;
+            }
+            seq_edited(sqe.view_pat);
+        } else if (sqe.focus == SF_CHAIN) {   /* the slot deleted, the rest moved up */
+            for (v = sqe.chain_slot; v + 1u < SQ_NPAT; v++)
+                sq_g.chain[v] = sq_g.chain[v + 1u];
+            sq_g.chain[SQ_NPAT - 1] = 0;
+            sq_dirty |= 1u;
+            ui.dirty |= D_TITLE;
+        } else if (glo) {
+            sq_g.quant = !sq_g.quant;
+            sq_dirty |= 1u;
+            app_say("QUANTIZE", sq_g.quant ? "ON" : "OFF");
+            ui.dirty |= D_TITLE;
+        } else {
+            sqe.rec = !sqe.rec;
+            ui.dirty |= D_TITLE;
+        }
+        break;
+    case B_FX:
+        sqe.usul_sel = p->usul;
+        enter(SCR_USUL);
+        break;
+    case B_LFO:
+        if (glo) {                       /* the pattern cleared (its usul, tempo, instruments kept) */
+            for (v = 0; v < SQ_NV; v++)
+                sq_clear_voice(p, v);
+            p->custom = 0;
+            app_say("PATTERN", "CLEARED");
+        } else if (sqe.track == TR_PERC) {   /* strokes cleared; cleared already: the usul's preset again */
+            uint32_t s, any = 0;
+            for (s = 0; s < SQ_MAXSTEPS; s++)
+                any |= p->perc[s][0] | p->perc[s][1];
+            if (p->custom && !any) {
+                p->custom = 0;
+                app_say("PERC", "USUL PRESET");
+            } else {
+                memset(p->perc, 0, sizeof p->perc);
+                p->custom = 1;
+                app_say("PERC", "CLEARED");
+            }
+        } else {
+            sq_clear_voice(p, seq_voice_of(sqe.track));
+            if (sqe.track == TR_SECTION)
+                sq_clear_voice(p, V_SEC2);
+            app_say("TRACK", "CLEARED");
+        }
+        seq_edited(sqe.view_pat);
+        break;
+    case B_ARP:
+        if (glo) {                       /* paste */
+            if (sqe.clip_ok) {
+                sq_copy(p, &sq_clip);
+                seq_parts();
+                seq_edited(sqe.view_pat);
+                ui.dirty |= D_ALL;
+                app_say("PASTED", "");
+            }
+        } else {
+            char t[8] = "P";
+            sq_clip = *p;
+            sqe.clip_ok = 1;
+            num_text(t + 1, sqe.view_pat + 1, 2);
+            app_say("COPIED", t);
+        }
+        break;
+    case B_SAVE:
+        if (sq.playing || pl.playing) {  /* (an erase silences the sound: at the stop) */
+            sqe.save_pending = 1;
+            app_say("SAVE", "AT STOP");
+        } else {
+            sq_dirty |= 1u;
+            if (sq_save() == 0)
+                app_say("SAVED", "PATTERNS");
+            else
+                app_say("SAVE", "FAILED");
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/* ---- the usul picker ---- */
+static void usul_button(uint32_t b)
+{
+    sq_pat_t *p = seq_pat();
+    if (b == B_FX) {                     /* chosen: from the cycle's end; the percussion the usul's preset */
+        if (p->usul != sqe.usul_sel) {
+            p->usul = sqe.usul_sel;
+            p->custom = 0;
+            p->bpm = SQ_USULS[p->usul].bpm;
+            p->drum = SQ_USULS[p->usul].drum;
+            sqe.cursor = 0;
+            sqe.view_cyc = 0;
+            sq_touch(sqe.view_pat);
+        }
+        enter(SCR_SEQ);
+    } else if (b == B_HOME) {
+        enter(SCR_SEQ);
+    } else if (b == B_PLAY) {
+        seq_play();
+    }
+}
+
+static void usul_knob(uint32_t k, int32_t e)
+{
+    int32_t n;
+    if (k != EN_K1 && k != EN_SELECT && k != EN_PRESET)
+        return;
+    n = clamp((int32_t)sqe.usul_sel + (e > 0 ? 1 : -1), 0, SQ_NUSUL - 1);
+    if (n == sqe.usul_sel)
+        return;
+    ui.dirty |= D_ITEM0 << sqe.usul_sel | D_ITEM0 << n;
+    sqe.usul_sel = (uint8_t)n;
+}
+
+/* ---- Davul-Zurna: the keys a zurna (Halk, makam tuning), the davul the usul (pattern 17, its own) ---- */
+static void dz_open(void)
+{
+    uint32_t k;
+    if (pl.playing || pl.req_start)
+        pl_stop();
+    sqe.rec = 0;
+    sqe.morph = 0;                       /* Halk */
+    kv_select(0);                        /* ZURNA */
+    for (k = 0; k < 3u; k++)
+        kv_set_knob(k, kv_info(0)->knob[k]);
+    kv_set_morph(0);
+    kv_part_tuning(0, TN_MAKAM);
+    sq_pats[SQ_DZ].drum = SQ_DAVUL;
+    sq_pats[SQ_DZ].custom = 0;
+    sq.chain_on = 0;
+    sq.want_pat = SQ_DZ;
+    if (!sq.playing)
+        sq_start();
+    enter(SCR_DZ);
+    seq_apply();
+}
+
+static void dz_close(void)
+{
+    if (sq.pat == SQ_DZ || sq.want_pat == SQ_DZ)
+        sq_stop();
+    sq.want_pat = sqe.view_pat;
+    apply_instrument();
+    kv_set_morph(set.morph[set.inst] * 10);
+    tuning_modes();
+    enter(SCR_PLAY);
+}
+
+static void dz_button(uint32_t b)
+{
+    switch (b) {
+    case B_HOME:
+        dz_close();
+        break;
+    case B_PLAY:
+        if (sq.playing && sq.pat == SQ_DZ) {
+            sq_stop();
+        } else {
+            sq.chain_on = 0;
+            sq.want_pat = SQ_DZ;
+            sq_start();
+        }
+        break;
+    case B_FX:                           /* the mey drone on the karar */
+        tn.drone_inst = 6;
+        tn.drone = !tn.drone;
+        drone_apply();
+        break;
+    default:
+        break;
+    }
+    ui.dirty |= D_KNOB0;
+}
+
+static void dz_knob(uint32_t k, int32_t e)
+{
+    sq_pat_t *p = &sq_pats[SQ_DZ];
+    int32_t d = e > 0 ? 1 : -1;
+    switch (k) {
+    case EN_SELECT:                      /* the usul: from the cycle's end, at its own tempo */
+        p->usul = (uint8_t)((p->usul + SQ_NUSUL + (uint32_t)d) % SQ_NUSUL);
+        p->bpm = SQ_USULS[p->usul].bpm;
+        p->custom = 0;
+        ui.dirty |= D_HEADER | D_MORPH;
+        break;
+    case EN_PRESET:
+        p->bpm = (uint16_t)clamp(p->bpm + (e > 1 || e < -1 ? e * 2 : d), SQ_BPM_MIN, (int32_t)sq_bpm_max(p));
+        ui.dirty |= D_HEADER;
+        break;
+    case EN_K1:
+        p->var = (uint8_t)clamp(p->var + d, 0, 2);
+        break;
+    case EN_K2:                          /* a fill on the next cycle */
+        sq.fill_req = 1;
+        break;
+    case EN_K3: {
+        char t[8];
+        p->feel = (uint8_t)clamp(p->feel + (e > 1 || e < -1 ? e * 2 : d), 0, 100);
+        num_text(t, p->feel, 0);
+        app_say("AKSAK FEEL", t);
+        ui.dirty |= D_MORPH;
+        break;
+    }
+    case EN_K4: {
+        char t[8];
+        sqe.morph = (uint8_t)clamp(sqe.morph + (e > 1 || e < -1 ? e * 2 : e), 0, 100);
+        seq_apply();
+        num_text(t, sqe.morph, 0);
+        app_say("MORPH", t);
+        break;
+    }
+    default:
+        break;
+    }
+    ui.dirty |= D_KNOB0;
+}
+
+/* the main loop's watch on the sequencer: the playhead, the flash, the transport's owner, a deferred save, the
+ * MIDI clock's Start / Stop */
+static void seq_frame(uint32_t now)
+{
+    uint32_t h;
+    if (ck.owner != sqe.owner_seen) {    /* the parts changed hands: their knobs, morph and tuning */
+        sqe.owner_seen = ck.owner;
+        tuning_modes();
+        if (ck.owner == CK_SEQ)
+            seq_apply();
+        else if (ck.owner == CK_DEMO)
+            demo_apply();
+        ui.dirty |= D_FOOTER | D_HEADER | D_KNOB0;
+    }
+    if (ck.ext_start) {
+        ck.ext_start = 0;
+        if (!sq.playing) {
+            sq.want_pat = ui.screen == SCR_DZ ? SQ_DZ : sqe.view_pat;
+            sq.chain_on = 0;
+            sq_start();
+        }
+    }
+    if (ck.ext_stop) {
+        ck.ext_stop = 0;
+        if (sq.playing)
+            sq_stop();
+    }
+    if (sqe.save_pending && !sq.playing && !pl.playing) {
+        sqe.save_pending = 0;
+        sq_dirty |= 1u;
+        if (sq_save() == 0)
+            app_say("SAVED", "PATTERNS");
+        else
+            app_say("SAVE", "FAILED");
+    }
+    if (ui.screen == SCR_SEQ) {
+        const sq_pat_t *p = seq_pat();
+        uint32_t n = SQ_USULS[p->usul].num;
+        int32_t head = -1;
+        if (sq.playing && sq.pat == sqe.view_pat) {
+            uint32_t ps = sq.cur_ps;
+            if (sqe.focus != SF_STEP && ps / n != sqe.view_cyc && ps / n < p->cycles) {
+                sqe.view_cyc = (uint8_t)(ps / n);   /* the grid follows the playing cycle */
+                ui.dirty |= SEQ_ROWS | D_TITLE;
+            }
+            if (ps / n == sqe.view_cyc)
+                head = (int32_t)(ps % n);
+        } else if (sq.playing && sq.chain_on && sqe.focus == SF_PLAY && sq.pat != sqe.view_pat && sq.pat < SQ_NPAT) {
+            sqe.view_pat = sq.pat;           /* the chain: the grid shows what plays */
+            ui.dirty |= D_ALL;
+        }
+        if (head != sqe.head) {
+            sqe.head = head;
+            ui.dirty |= D_PROG;
+        }
+        h = (sq.playing ? sq.bpm_shown : p->bpm * 100u) << 8 | sqe.view_pat << 1 | sq.playing;
+        if (h != sqe.hdr_seen) {
+            sqe.hdr_seen = h;
+            ui.dirty |= D_HEADER | D_FOOTER;
+        }
+    } else if (ui.screen == SCR_DZ) {
+        const sq_pat_t *p = &sq_pats[SQ_DZ];
+        int32_t head = sq.playing && sq.pat == SQ_DZ ? (int32_t)(sq.cur_ps % SQ_USULS[sq.usul_now].num) : -1;
+        uint32_t lv;
+        if (head != dz.head) {
+            dz.head = head;
+            ui.dirty |= D_MORPH;
+        }
+        if (sq.stroke_seq != dz.stroke_seen) {
+            dz.stroke_seen = sq.stroke_seq;
+            if (sq.playing && sq.pat == SQ_DZ) {
+                dz.flash_t = now;
+                dz.flash_lv = sq.last_stroke == 2u ? 255u : 150u;
+            }
+        }
+        lv = dz.flash_t && now - dz.flash_t < 120u ? dz.flash_lv - dz.flash_lv * (now - dz.flash_t) / 120u : 0u;
+        if (lv / 32u != dz.flash_shown / 32u) {
+            dz.flash_shown = lv;
+            ui.dirty |= D_ACT0;
+        }
+        h = (sq.playing ? sq.bpm_shown : p->bpm * 100u) << 8 | p->var << 5 | (sq.fill_req | sq.fill_now) << 4 |
+            tn.drone << 3 | (sq.playing && sq.pat == SQ_DZ) << 2;
+        if (h != dz.info_seen) {
+            dz.info_seen = h;
+            ui.dirty |= D_KNOB0 | D_HEADER;
+        }
+    }
+}
+
 static void button(uint32_t b)
 {
+    if (b == B_SEQ) {                    /* acts when let go (held + PLAY: Davul-Zurna) */
+        sqe.seq_held = 1;
+        sqe.seq_used = 0;
+        return;
+    }
+    if (b == B_PLAY && sqe.seq_held) {   /* SEQ + PLAY: Davul-Zurna on / off */
+        sqe.seq_used = 1;
+        if (ui.screen == SCR_DZ)
+            dz_close();
+        else
+            dz_open();
+        return;
+    }
+    if (ui.screen == SCR_SEQ && b != B_OCTDN && b != B_OCTUP && b != B_SEL && b != B_GLO) {
+        seq_button(b);
+        return;
+    }
+    if (ui.screen == SCR_USUL) {
+        usul_button(b);
+        return;
+    }
+    if (ui.screen == SCR_DZ && b != B_OCTDN && b != B_OCTUP && b != B_SEL && b != B_GLO && b != B_SAVE) {
+        dz_button(b);
+        return;
+    }
     if (ui.screen == SCR_DEMO && b != B_PLAY && b != B_SAVE &&
         !((b == B_OCTDN || b == B_OCTUP) && (ui.btn & (1u << B_OCTDN)) && (ui.btn & (1u << B_OCTUP)))) {
         switch (b) {                     /* the Demo screen's own */
@@ -810,7 +1658,9 @@ static void button(uint32_t b)
         makam_open();
         break;
     case B_PLAY:
-        if (ui.screen == SCR_DEMO) {
+        if (sq.playing && ui.screen != SCR_DEMO) {   /* the sequencer playing: PLAY stops it */
+            sq_stop();
+        } else if (ui.screen == SCR_DEMO) {
             if (pl.playing || pl.req_start)
                 pl_stop();
             else if (KSONG_N)
@@ -877,9 +1727,11 @@ static void input(void)
     for (k = 0; k < NKEYS; k++) {        /* key 0 is F3 (MIDI 53) */
         uint32_t bit = 1u << k;
         int32_t note = 53 + (int32_t)k;
-        if ((keys & bit) && !(ui.keys & bit)) {
+        if ((ui.screen == SCR_SEQ || ui.screen == SCR_USUL) && ((keys ^ ui.keys) & bit)) {
+            seq_key(k, (keys & bit) != 0u, (keys & bit) ? touch_vel(k) : 0u);   /* the track's sound */
+        } else if ((keys & bit) && !(ui.keys & bit)) {
             uint32_t vel = touch_vel(k);
-            if (set.inst == KV_KIT) {
+            if (set.inst == KV_KIT && ui.screen != SCR_DZ) {
                 static const int8_t PAD_OF[12] = {0, 1, 2, 3, 4, 5, 6, 7, -1, -1, -1, -1};
                 int32_t p = PAD_OF[note % 12];
                 if (p >= 0) {
@@ -894,7 +1746,7 @@ static void input(void)
                 ui.last_key = (int8_t)k;
                 kv_note_on_t(k, tp.pitch, tp.dtet, vel);
             }
-        } else if (!(keys & bit) && (ui.keys & bit) && set.inst != KV_KIT) {   /* pads are one-shots */
+        } else if (!(keys & bit) && (ui.keys & bit) && (set.inst != KV_KIT || ui.screen == SCR_DZ)) {   /* pads are one-shots */
             kv_note_off(k);
         }
     }
@@ -908,6 +1760,17 @@ static void input(void)
         }
     if ((btn ^ ui.btn) >> B_GLO & 1u)
         ui.dirty |= D_HEADER;
+    if (!(btn >> B_SEQ & 1u) && sqe.seq_held) {   /* SEQ let go without PLAY: the Sequencer screen in / out */
+        sqe.seq_held = 0;
+        if (!sqe.seq_used && ui.screen != SCR_SPLASH) {
+            if (ui.screen == SCR_SEQ || ui.screen == SCR_USUL)
+                seq_close();
+            else if (ui.screen == SCR_DZ)
+                dz_close();
+            else
+                seq_open();
+        }
+    }
     if (!(btn >> B_SEL & 1u) && ui.sel_held) {   /* SEL let go on the Makam screen */
         ui.sel_held = 0;
         if (!ui.sel_turned && ui.screen == SCR_MAKAM)
@@ -928,6 +1791,18 @@ static void input(void)
             continue;
         if (ui.screen == SCR_SPLASH) {   /* a knob too */
             splash_end();
+            continue;
+        }
+        if (ui.screen == SCR_SEQ) {
+            seq_knob(k, e);
+            continue;
+        }
+        if (ui.screen == SCR_USUL) {
+            usul_knob(k, e);
+            continue;
+        }
+        if (ui.screen == SCR_DZ) {
+            dz_knob(k, e);
             continue;
         }
         if (ui.screen == SCR_DEMO) {
@@ -955,7 +1830,7 @@ static void input(void)
     }
     {                                    /* the lights: held keys; on the kit, its pads' keys dim */
         uint32_t pads = 0, lit = 0;
-        if (set.inst == KV_KIT)
+        if (set.inst == KV_KIT && !seq_screen())
             for (k = 0; k < NKEYS; k++)
                 if ((53u + k) % 12u < 8u)
                     pads |= 1u << k;
@@ -976,8 +1851,20 @@ static void input(void)
             lit |= 1u << B_OCTUP;
         if (set_dirty)
             lit |= 1u << B_SAVE;
-        if (pl.playing)
+        if (pl.playing || sq.playing)
             lit |= 1u << B_PLAY;
+        if (seq_screen())
+            lit |= 1u << B_SEQ;
+        if (ui.screen == SCR_SEQ) {
+            if (sqe.rec)
+                lit |= 1u << B_REC;
+            if (sqe.focus != SF_PLAY)
+                lit |= 1u << B_EDIT;
+            if (sq_dirty)
+                lit |= 1u << B_SAVE;
+        }
+        if (ui.screen == SCR_DZ && tn.drone)
+            lit |= 1u << B_FX;
         if (ui.screen == SCR_DEMO) {     /* here OCT is the tempo, EDIT the loop: their lights say so */
             lit &= ~(1u << B_OCTDN | 1u << B_OCTUP);
             if (pl.nudge < 0)
@@ -1039,6 +1926,7 @@ void app_frame(void)
         }
         return;
     }
+    seq_frame(now);
     if (ui.screen == SCR_MORPH && !ui.pinned && now >= ui.ovl_until)
         enter(SCR_PLAY);
     if (ui.perde_on && (now >= ui.perde_until || ui.screen != SCR_PLAY))
@@ -1174,6 +2062,83 @@ int app_expect(const char *what, int *got)
         *got = (int)(((int64_t)kv_sounding_pitch(0, (uint32_t)atoi(what + 2)) * 12000) >> 24);
     else if (!strncmp(what, "dp", 2))     /* dpN: the drone's note N (0 karar, 1 fifth), as kpK */
         *got = (int)(((int64_t)kv_sounding_pitch(DRONE_PART, (uint32_t)atoi(what + 2)) * 12000) >> 24);
+    else if (!strcmp(what, "sq_playing"))
+        *got = sq.playing;
+    else if (!strcmp(what, "sq_pat"))     /* the pattern playing, 1.. (17: Davul-Zurna's) */
+        *got = sq.cur_pat + 1;
+    else if (!strcmp(what, "sq_steps"))
+        *got = (int)sq.steps_total;
+    else if (!strcmp(what, "sq_cycles"))
+        *got = (int)sq.cycles_total;
+    else if (!strcmp(what, "sq_strokes"))
+        *got = (int)sq.strokes;
+    else if (!strcmp(what, "sq_notes"))
+        *got = (int)sq.notes;
+    else if (!strcmp(what, "sq_usul"))    /* the usul playing (the cycle's) */
+        *got = sq.usul_now;
+    else if (!strcmp(what, "sq_var"))
+        *got = sq.var_now;
+    else if (!strcmp(what, "sq_bpm"))     /* x 100 */
+        *got = (int)sq.bpm_shown;
+    else if (!strcmp(what, "sq_late_min"))
+        *got = sq.late_min;
+    else if (!strcmp(what, "sq_late_max"))
+        *got = sq.late_max;
+    else if (!strcmp(what, "sq_timing_ok"))   /* every step since the start within one engine step of its time */
+        *got = sq.tcheck && sq.late_min >= 0 && sq.late_max <= 32 && sq.steps_total > 0;
+    else if (!strncmp(what, "sq_grid", 7))   /* sq_gridN: the cycle's step N's start, ticks (480 a base note) */
+        *got = (int)sq.start[atoi(what + 7) % (SQ_USTEPS + 1)];
+    else if (!strcmp(what, "sq_n"))
+        *got = sq.n;
+    else if (!strncmp(what, "sqp", 3))    /* sqpN: the last note's pitch on part N, cents x 10 from MIDI 0 */
+        *got = (int)(((int64_t)sq.last_pitch[atoi(what + 3) & 3] * 12000) >> 24);
+    else if (!strcmp(what, "owner"))
+        *got = ck.owner;
+    else if (!strcmp(what, "mclk"))       /* MIDI clock pulses sent */
+        *got = (int)ck.sent;
+    else if (!strcmp(what, "seq_pat"))
+        *got = sqe.view_pat + 1;
+    else if (!strcmp(what, "seq_usul"))
+        *got = seq_pat()->usul;
+    else if (!strcmp(what, "seq_bpm"))
+        *got = seq_pat()->bpm;
+    else if (!strcmp(what, "seq_track"))
+        *got = sqe.track;
+    else if (!strcmp(what, "seq_focus"))
+        *got = sqe.focus;
+    else if (!strcmp(what, "seq_cursor"))
+        *got = (int)sqe.cursor;
+    else if (!strcmp(what, "seq_rec"))
+        *got = sqe.rec;
+    else if (!strcmp(what, "seq_custom"))
+        *got = seq_pat()->custom;
+    else if (!strcmp(what, "seq_feel"))
+        *got = seq_pat()->feel;
+    else if (!strncmp(what, "seq_len", 7) || !strncmp(what, "seq_deg", 7) || !strncmp(what, "seq_vel", 7) ||
+             !strncmp(what, "seq_gl", 6) || !strncmp(what, "seq_nudge", 9)) {
+        /* seq_lenV_S, seq_degV_S, seq_velV_S, seq_glV_S, seq_nudgeV_S: voice V's note at step S of the shown pattern */
+        const char *a = what + (what[4] == 'g' ? 6 : what[4] == 'n' ? 9 : 7);
+        uint32_t v = (uint32_t)atoi(a) % SQ_NV, st;
+        const sq_note_t *nt;
+        a = strchr(a, '_');
+        st = a ? (uint32_t)atoi(a + 1) % SQ_MAXSTEPS : 0u;
+        nt = &seq_pat()->note[v][st];
+        *got = what[4] == 'l' ? nt->len : what[4] == 'd' ? nt->deg : what[4] == 'v' ? (nt->velg & 127)
+               : what[4] == 'g' ? nt->velg >> 7 : nt->nudge;
+    } else if (!strncmp(what, "seq_perc", 8)) {   /* seq_percS: the pad + 1 at step S (0: none) */
+        *got = seq_pat()->perc[atoi(what + 8) % SQ_MAXSTEPS][0];
+    } else if (!strcmp(what, "chain0"))
+        *got = sq_g.chain[0];
+    else if (!strcmp(what, "chain1"))
+        *got = sq_g.chain[1];
+    else if (!strcmp(what, "dz_usul"))
+        *got = sq_pats[SQ_DZ].usul;
+    else if (!strcmp(what, "dz_bpm"))
+        *got = sq_pats[SQ_DZ].bpm;
+    else if (!strcmp(what, "fill"))
+        *got = sq.fill_now;
+    else if (!strcmp(what, "part0_inst"))  /* (Davul-Zurna: the keys' zurna) */
+        *got = (int)kv_part_notes(0);
     else
         return 0;
     return 1;

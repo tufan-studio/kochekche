@@ -1,4 +1,4 @@
-# Kochekche UI spec (Phase 1, Phase 2a, Phase 3)
+# Kochekche UI spec (Phase 1, Phase 2a, Phase 3, Phase 4)
 
 Visual target for the firmware's screens. The `.dc.html` files in `design/` are the
 source mockups (HTML, viewable in a browser apart from their editor runtime); this
@@ -159,6 +159,76 @@ commas (pixel caps 16 px, orkestra when moved: `+2`, then `KOMA` dim); a ruler o
 19 ticks for -9 .. +9 (0 tallest in text colour, 4 and 9 taller, the rest short,
 line colour), with a 3 px orkestra marker at the move, and `-9`, `0`, `+9` under it
 (condensed, dim).
+
+### 9. Sequencer (Phase 4)
+SEQ (tapped: acted on when let go) opens it from any screen; SEQ again or HOME goes
+back (the sequencer plays on). Stripe; header `USUL - AKSAK 9/8 2+2+2+3` (pixel caps,
+dim; shortened to fit: the grouping dropped first, then `USUL - `) | the tempo (text
+colour) then `BPM  P01` (dim): the base note's BPM, the pattern number.
+
+Under the header a playhead bar (4 px, text colour) over the step playing. Then four
+track rows (30 px): left the track's sound, its halk name (halk) over its orkestra
+name (condensed, orkestra), `DARBUKA` / `DAVUL` over `USUL` (the preset plays) or
+`PERKUSYON` (edited) on PERC; the track being edited marked by a 3 px halk bar at the
+left edge. Right the step grid, one cycle of the usul: one cell per base note, the
+groups 6 px apart, each cell as wide as the step sounds (so a 3-group is the long
+beat, shortened by the aksak feel as it plays). PERC cells show the stroke letters
+(`D` `T` `K` `Z` `F`, a second small letter for a stroke on the half step; strong in
+text colour, soft dim). Melodic cells: a note starts in a selected-fill block with its
+degree (`1`..`7` from the karar, `#` its alternate, `'` / `,` octaves; orkestra when
+it glides); a held note continues as a line. SECTION shows its two voices as two half
+rows. The step cursor (step entry) is a 2 px text-colour outline.
+
+Two info lines: `CYCLE 1/2  VAR 1  FEEL 40` (dim; `REC` in halk at the right while
+recording); then by focus: `TRACK LEAD  QUANT ON  LOOP`, or step entry's `STEP 05
+LEN 2  VEL 96  GLIDE`, or the chain `CHAIN 01 [02] --  LOOP`. Footer by focus:
+`PLAY  REC  FX: USUL  SELECT: PATT` (`PLAY: STOP` while playing);
+`KEY: NOTE  K1-3: LEN VEL GL  REC: DEL`; `SELECT: SLOT  PRESET: PATT  K1: LOOP`.
+
+Controls (focus PLAY): PLAY play / stop; REC live recording on / off (GLO + REC:
+quantize on / off); EDIT the focus (PLAY, STEP, CHAIN); ENV the track (PERC, LEAD,
+SECTION, BASS); ALGO the track's instrument (PERC: darbuka / davul); FX the usul
+picker; LFO clear the track (PERC cleared already: the usul's preset again); GLO +
+LFO clear the pattern; ARP copy the pattern, GLO + ARP paste; SAVE store the
+patterns and chain (playing: at the stop); SELECT the pattern; PRESET the tempo; K1
+cycles (1..4); K2 the aksak feel; K3 the variation; K4 MORPH, every part, live.
+Focus STEP: SELECT the step, PRESET the pattern, ALGO the track, a key writes the
+note at the step (SECTION: a chord of two), K1 length, K2 velocity, K3 glide (PERC:
+K2 velocity, K3 the half-step double), REC deletes. Focus CHAIN: SELECT the slot,
+PRESET its pattern (`--` ends the chain), K1 loop on / off, REC deletes the slot;
+PLAY here plays the chain. The keys always sound the track (C .. G the kit's pads on
+PERC); OCT moves them; SEL opens the Makam screen (a makam change re-voices the
+patterns at once).
+
+On the 240 x 240 FM-1 screen: header at y 6; playhead at y 32; rows at y 40, 72, 104,
+136; the grid from x 58, 178 px wide; info at y 170; footer at y 218.
+
+### 10. Usul picker (Phase 4)
+FX on the Sequencer. Stripe; header `USUL`. Twelve list rows (15 px): name (text
+colour, the chosen one in the selection outline), the meter (`9/8`), the grouping
+(condensed, dim: `2+2+2+3`), and a block preview, one block per group: a short beat
+10 px text colour, a long beat 15 px halk. Footer `K1: USUL  FX: OK  HOME: BACK`.
+K1 / SELECT / PRESET move; FX takes it for the pattern (the usul's own tempo and
+percussion preset; from the end of the cycle playing); HOME back unchanged.
+
+### 11. Davul-Zurna (Phase 4)
+SEQ held + PLAY, from any screen (again, or HOME / SEQ, to leave: the davul stops,
+the keyboard's own instrument returns). Stripe; header `DAVUL-ZURNA` (+ a `MEY` badge
+with the drone) | the tempo `BPM`. Two outlined boxes (64 px high): `KEYS` over
+`ZURNA` (pixel caps 24 px, halk) and `USUL` over `DAVUL` (orkestra); in the DAVUL box's
+corner a 16 px block that flashes orkestra on each davul stroke (full on a strong
+one, softer on a soft one, gone in 120 ms). The usul's name and meter (values font),
+then its beats as cells across the screen (grouped as on the grid; the stroke letter
+in each; the beat playing in text colour). The tempo (pixel caps 24 px) and `BPM`;
+`PLAYING` / `STOPPED`; `VARIATION` with `BASE` `V1` `V2` (the one playing selected);
+`FILL` (lit orkestra while asked or playing); `MEY` (orkestra) with the drone.
+Footer `SELECT: USUL  PRESET: BPM  K1: VAR  K2: FILL`.
+
+The keys play the zurna (Halk, the makam's own tuning); the davul plays the usul
+(DAVUL for dum, CHIRPI for tek). SELECT the usul and PRESET the tempo, on the fly:
+both land at the end of the cycle. K1 the variation, K2 a fill on the next cycle, K3
+the aksak feel, K4 MORPH; FX the mey drone on the karar; PLAY stops / starts the
+davul.
 
 ## Implementation notes
 - Redraw only changed regions (morph bar, gauges, pads) to keep the audio

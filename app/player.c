@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* Kochekche: the demo player. Plays a song of the table (ksong.h) through the voice layer, each lane as its own part
- * (parts 1.. : kvoice.h), on the audio clock: kv_render calls pl_clock at every 32-sample step (0.73 ms), so a note
- * lands within one step of its time. Part of app.c's unity build.
+ * (parts 1.. : kvoice.h), on the one clock (clock.c: ck_tick calls pl_clock at every 32-sample step, 0.73 ms), so a
+ * note lands within one step of its time; it shares the transport with the sequencer (starting one stops the other)
+ * and drives the MIDI clock out while it plays. Part of app.c's unity build.
  *
  * The main loop asks (pl_start, pl_stop, pl_nudge, pl_loop) and reads (pl.tick, pl.hits, ...); the audio side does
  * the rest, so the song's parts, notes and offs are only ever touched there. The first piece of the song player:
@@ -13,8 +14,7 @@
 #define PL_NOFF 48u                      /* notes held at once (their offs pending) */
 #define PL_BPM_MIN 4000                  /* the nudge's range, BPM x 100 */
 #define PL_BPM_MAX 30000
-#define PL_STEP 32u                      /* samples a clock call (the engine's block, kvoice.c) */
-#define PL_FS 44100u
+#define PL_FS CK_FS
 
 static struct {
     /* the audio side's */
@@ -44,21 +44,6 @@ static struct {
     volatile int32_t late_min, late_max;
     uint8_t timing_ok;
 } pl;
-
-/* n / d without the compiler's 64-bit divide (the device links no libgcc): shift and subtract, only at a tempo change */
-static uint64_t pl_udiv64(uint64_t n, uint32_t d)
-{
-    uint64_t q = 0, r = 0;
-    int i;
-    for (i = 63; i >= 0; i--) {
-        r = r << 1 | (n >> i & 1u);
-        if (r >= d) {
-            r -= d;
-            q |= 1ull << i;
-        }
-    }
-    return q;
-}
 
 static uint32_t pl_varint(const uint8_t *e, uint32_t *rd)
 {
@@ -176,6 +161,7 @@ static void pl_begin(void)
     pl.late_max = -0x7FFFFFFF;
     pl.timing_ok = 1;
     pl_rewind();
+    ck_take(CK_DEMO);
     pl.playing_r = 1;
     pl.playing = 1;
 }
@@ -187,6 +173,7 @@ static void pl_end(void)
     pl.playing = 0;
     pl.pos = 0;
     pl.tick = 0;
+    ck_release(CK_DEMO);
 }
 
 /* the audio clock: every 32-sample step */
@@ -221,11 +208,12 @@ static void pl_clock(void)
     bpm = bpm < PL_BPM_MIN ? PL_BPM_MIN : bpm > PL_BPM_MAX ? PL_BPM_MAX : bpm;
     pl.bpm_shown = bpm;
     if (bpm != pl.step_bpm) {            /* ticks a step: 32 samples x (BPM / 60) x ppq / 44100, Q32 */
-        pl.step = pl_udiv64((uint64_t)(PL_STEP * bpm * pl.s->ppq) << 32, 100u * 60u * PL_FS);
+        pl.step = ck_step_q32(bpm, pl.s->ppq);
         pl.step_bpm = bpm;
     }
+    ck.qbpm100 = bpm;                    /* the MIDI clock's tempo (a song's beat: the quarter) */
     pl.pos += pl.step;
-    pl.samples += PL_STEP;
+    pl.samples += CK_STEP;
     if ((uint32_t)(pl.pos >> 32) >= pl.s->length) {
         pl_release_all();                /* the loop's end: every note off, then from the top */
         if (pl.loop) {
@@ -244,7 +232,7 @@ static void pl_clock(void)
 static void pl_init(void)
 {
     pl.loop = 1;
-    kv_set_clock(pl_clock);
+    kv_set_clock(ck_tick);
 }
 static void pl_start(void) { pl.req_start = 1; }
 static void pl_stop(void)

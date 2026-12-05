@@ -710,3 +710,369 @@ static void makam_footer(void)
     static const char *const H[] = {"K1: MAKAM", "K2/3: KARAR", "FX: DRONE", "SEL: BACK"};
     footer(H, 4);
 }
+
+/* ---------------------------------------------------------------------------- the Sequencer screen --- */
+/* UI_SPEC.md 9: stripe; header USUL - AKSAK 9/8 2+2+2+3 | 240 BPM  P01; the playhead strip; four track rows (the
+ * track's instrument, halk and orkestra, then the cycle's steps grouped by the usul: a gap between groups, a long
+ * beat's steps wider as they sound); two info lines; footer hints by focus */
+#define SQ_GRID_X 58
+#define SQ_GRID_W 178
+#define SQ_ROW_Y(tr) (40 + (int32_t)(tr) * 32)
+#define SQ_INFO_Y 170
+static void st_seq(void);
+
+/* the x of step s (0..n) in the shown cycle: its time, groups apart */
+static int32_t sq_cell_x(const sq_pat_t *p, uint32_t s)
+{
+    const sq_usul_t *u = &SQ_USULS[p->usul];
+    uint32_t g, i = 0, t = 0, gap = 0, gs, k, len, total = 0;
+    int32_t w;
+    for (g = 0; g < u->ngroups; g++) {
+        gs = u->groups[g];
+        total += gs == 3u ? gs * SQ_PPB - SQ_PPB * p->feel / 200u : gs * SQ_PPB;
+    }
+    w = SQ_GRID_W - 6 * (int32_t)(u->ngroups - 1u);
+    for (g = 0; g < u->ngroups; g++) {
+        gs = u->groups[g];
+        len = gs == 3u ? gs * SQ_PPB - SQ_PPB * p->feel / 200u : gs * SQ_PPB;
+        for (k = 0; k < gs; k++, i++)
+            if (i == s)
+                return SQ_GRID_X + (int32_t)gap + (int32_t)((t + len * k / gs) * (uint32_t)w / total);
+        t += len;
+        gap += 6u;
+    }
+    return SQ_GRID_X + SQ_GRID_W + 6;
+}
+
+static void kt_clip(int32_t x, int32_t y, const kfont_t *f, const char *s, uint16_t c, int32_t w)
+{                                        /* the text, cut to w pixels */
+    char t[24];
+    int n = 0;
+    while (s[n] && n < 23) {
+        t[n] = s[n];
+        n++;
+    }
+    t[n] = 0;
+    while (n > 1 && kw(f, t) > w)
+        t[--n] = 0;
+    kt(x, y, f, t, c);
+}
+
+static const char PAD_LETTER[KV_PADS] = {'D', 'T', 'D', 'T', 'K', 'F', 'Z', 'Z'};
+
+static void sq_deg_text(char *t, int32_t deg, int black)   /* 1..7 from the karar, ' above, , below; # alternate */
+{
+    int32_t o = deg >= 0 ? deg / 7 : -((6 - deg) / 7), d = deg - o * 7;
+    int n = 0;
+    t[n++] = (char)('1' + d);
+    if (black)
+        t[n++] = '#';
+    while (o > 0 && n < 5) {
+        t[n++] = '\'';
+        o--;
+    }
+    while (o < 0 && n < 5) {
+        t[n++] = ',';
+        o++;
+    }
+    t[n] = 0;
+}
+
+static void seq_row(uint32_t tr)
+{
+    const sq_pat_t *p = &sq_pats[sqe.view_pat];
+    const sq_usul_t *u = &SQ_USULS[p->usul];
+    uint32_t s, n = u->num, cyc = sqe.view_cyc, voice;
+    int32_t y0 = 0, h = 28;
+    cv_begin(240, 30, K_GROUND);
+    if (tr == sqe.track)
+        cv_rect(0, 2, 3, 26, K_HALK);                          /* the track being recorded / edited */
+    if (tr == TR_PERC) {
+        kt(6, 4, &VT16, p->drum == SQ_DAVUL ? "DAVUL" : "DARBUKA", K_HALK);
+        kt(6, 17, &VTC, p->custom ? "PERKUSYON" : "USUL", K_ORKESTRA);
+    } else {
+        const kinst_t *in = kv_info(p->inst[tr - 1u] % KV_MELODIC);
+        kt_clip(6, 4, &VT16, in->halk, K_HALK, SQ_GRID_X - 12);
+        kt_clip(6, 17, &VTC, in->ork, K_ORKESTRA, SQ_GRID_X - 12);
+    }
+    for (s = 0; s < n; s++) {
+        int32_t x = sq_cell_x(p, s), w = sq_cell_x(p, s + 1u) - x - 1;
+        uint32_t ps = cyc * n + s;
+        int cur = sqe.focus == SF_STEP && tr == sqe.track && ps == sqe.cursor;
+        if (s + 1u == n)
+            w = SQ_GRID_X + SQ_GRID_W - x;
+        box(x, y0 + 1, w, h, K_PANEL, cur ? K_TEXT : K_LINE, cur ? 2 : 1);
+        if (tr == TR_PERC) {
+            char t[3] = {0, 0, 0};
+            uint32_t a, b, strong;
+            if (p->custom) {
+                a = p->perc[ps][0];
+                b = p->perc[ps][1];
+                strong = p->pvel[ps] >= 100u;
+                t[0] = a ? PAD_LETTER[(a - 1u) % KV_PADS] : 0;
+                t[1] = b ? (char)(PAD_LETTER[(b - 1u) % KV_PADS] + 32) : 0;
+            } else {
+                const uint8_t *st = u->pat[p->var % 3u][s];
+                a = st[0] & 7u;
+                b = st[1] & 7u;
+                strong = st[0] >> 3 & 1u;
+                t[0] = a ? SQ_STROKES[a - 1u] : 0;
+                t[1] = b ? (char)(SQ_STROKES[b - 1u] + 32) : 0;
+                if (!a && b) {
+                    t[0] = t[1];
+                    t[1] = 0;
+                }
+            }
+            if (t[0])
+                kt_c(x + w / 2, y0 + 10, kw(&VT16, t) <= w - 2 ? &VT16 : &VTC, t, strong ? K_TEXT : K_DIM);
+        } else {
+            for (voice = 0; voice < (tr == TR_SECTION ? 2u : 1u); voice++) {
+                uint32_t v = tr == TR_LEAD ? V_LEAD : tr == TR_BASS ? V_BASS : V_SEC1 + voice, k;
+                int32_t vy = tr == TR_SECTION ? y0 + 2 + (int32_t)voice * 13 : y0 + 2, vh = tr == TR_SECTION ? 12 : 26;
+                const sq_note_t *nt = &p->note[v][ps];
+                if (nt->len) {                                 /* a note starts here */
+                    char t[8];
+                    sq_deg_text(t, nt->deg, nt->cb >> 5 & 1u);
+                    cv_rect(x + 1, vy, w - 2, vh, K_SELECTED);
+                    kt_c(x + w / 2, vy + vh / 2 - 4, &VTC, t, nt->velg >> 7 ? K_ORKESTRA : K_TEXT);
+                } else {                                       /* held from an earlier step: a bar */
+                    for (k = 1; k <= ps && k <= SQ_MAXSTEPS; k++) {
+                        const sq_note_t *q = &p->note[v][ps - k];
+                        if (q->len) {
+                            if (q->len > k)
+                                cv_rect(x + 1, vy + vh / 2 - 1, w - 2, 3, K_LINE);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cv_blit(0, SQ_ROW_Y(tr));
+}
+
+static void seq_playhead(void)           /* the step playing, a bar above the grid */
+{
+    const sq_pat_t *p = &sq_pats[sqe.view_pat];
+    cv_begin(240, 6, K_GROUND);
+    if (sqe.head >= 0) {
+        int32_t x = sq_cell_x(p, (uint32_t)sqe.head), x1 = sqe.head + 1 >= (int32_t)SQ_USULS[p->usul].num
+                                                               ? SQ_GRID_X + SQ_GRID_W : sq_cell_x(p, (uint32_t)sqe.head + 1u) - 1;
+        cv_rect(x, 1, x1 - x, 4, K_TEXT);
+    }
+    cv_blit(0, 32);
+}
+
+static void seq_info(void)
+{
+    const sq_pat_t *p = &sq_pats[sqe.view_pat];
+    char a[48], t[12];
+    cv_begin(240, 44, K_GROUND);
+    a[0] = 0;
+    cat(a, "CYCLE ");
+    num_text(t, (int32_t)sqe.view_cyc + 1, 0);
+    cat(a, t);
+    cat(a, "/");
+    num_text(t, p->cycles, 0);
+    cat(a, t);
+    cat(a, "  VAR ");
+    num_text(t, p->var, 0);
+    cat(a, p->var ? t : "-");
+    cat(a, "  FEEL ");
+    num_text(t, p->feel, 0);
+    cat(a, t);
+    kt(8, 4, &VT16, a, K_DIM);
+    if (sqe.rec)
+        kt_r(232, 4, &PX16, "REC", K_HALK);
+    a[0] = 0;
+    if (sqe.focus == SF_STEP) {
+        const sq_note_t *nt = sqe.track == TR_PERC ? 0
+                              : &p->note[sqe.track == TR_LEAD ? V_LEAD : sqe.track == TR_BASS ? V_BASS : V_SEC1][sqe.cursor];
+        cat(a, "STEP ");
+        num_text(t, (int32_t)sqe.cursor + 1, 2);
+        cat(a, t);
+        if (nt && nt->len) {
+            cat(a, "  LEN ");
+            num_text(t, nt->len, 0);
+            cat(a, t);
+            cat(a, "  VEL ");
+            num_text(t, nt->velg & 127u, 0);
+            cat(a, t);
+            if (nt->velg >> 7)
+                cat(a, "  GLIDE");
+        } else if (!nt && p->custom && p->perc[sqe.cursor][0]) {
+            cat(a, "  VEL ");
+            num_text(t, p->pvel[sqe.cursor], 0);
+            cat(a, t);
+            if (p->perc[sqe.cursor][1])
+                cat(a, "  DOUBLE");
+        }
+    } else if (sqe.focus == SF_CHAIN) {
+        uint32_t i;
+        cat(a, "CHAIN");
+        for (i = 0; i < 7u; i++) {
+            uint32_t slot = sqe.chain_slot < 7u ? i : sqe.chain_slot - 6u + i;
+            cat(a, slot == sqe.chain_slot ? " [" : " ");
+            if (sq_g.chain[slot]) {
+                num_text(t, sq_g.chain[slot], 2);
+                cat(a, t);
+            } else {
+                cat(a, "--");
+            }
+            if (slot == sqe.chain_slot)
+                cat(a, "]");
+            if (!sq_g.chain[slot] && slot >= sqe.chain_slot)
+                break;
+        }
+        cat(a, sq_g.loop ? "  LOOP" : "  ONCE");
+    } else {
+        static const char *const TRN[SQ_NTR] = {"PERC", "LEAD", "SECTION", "BASS"};
+        cat(a, "TRACK ");
+        cat(a, TRN[sqe.track]);
+        cat(a, sq_g.quant ? "  QUANT ON" : "  QUANT OFF");
+        cat(a, sq_g.loop ? "  LOOP" : "  ONCE");
+    }
+    kt(8, 24, fit(a, 224, 0), a, K_TEXT);
+    cv_blit(0, SQ_INFO_Y);
+}
+
+static void seq_footer(void)
+{
+    static const char *const P[] = {"PLAY", "REC", "FX: USUL", "SELECT: PATT"};
+    static const char *const Q[] = {"PLAY: STOP", "REC", "FX: USUL", "SELECT: PATT"};
+    static const char *const S[] = {"KEY: NOTE", "K1-3: LEN VEL GL", "REC: DEL"};
+    static const char *const C[] = {"SELECT: SLOT", "PRESET: PATT", "K1: LOOP"};
+    if (sqe.focus == SF_STEP)
+        footer(S, 3);
+    else if (sqe.focus == SF_CHAIN)
+        footer(C, 3);
+    else
+        footer(sq.playing ? Q : P, 4);
+}
+
+/* ---------------------------------------------------------------------------- the usul picker --- */
+/* UI_SPEC.md 10: list rows: name, meter, grouping, and the groups as blocks (a long beat wider, in halk) */
+static void usul_row(uint32_t i)
+{
+    const sq_usul_t *u = &SQ_USULS[i];
+    char t[16], m[8];
+    uint32_t g;
+    int32_t x = 176;
+    int sel = i == sqe.usul_sel;
+    cv_begin(240, 15, K_GROUND);
+    if (sel)
+        box(2, 0, 236, 15, K_SELECTED, K_TEXT, 1);
+    kt(8, 3, &VT16, u->name, sel ? K_TEXT : K_DIM);
+    num_text(m, u->num, 0);
+    cat(m, "/");
+    num_text(t, u->den, 0);
+    cat(m, t);
+    kt(96, 3, &VT16, m, K_TEXT);
+    t[0] = 0;
+    for (g = 0; g < u->ngroups; g++) {
+        char d[2] = {(char)('0' + u->groups[g]), 0};
+        if (g)
+            cat(t, "+");
+        cat(t, d);
+    }
+    kt(126, 4, &VTC, t, K_DIM);
+    for (g = 0; g < u->ngroups; g++) {
+        int32_t w = u->groups[g] == 3u ? 15 : 10;
+        cv_rect(x, 4, w, 7, u->groups[g] == 3u ? K_HALK : K_TEXT);
+        x += w + 2;
+    }
+    cv_blit(0, 32 + i * 15u);
+}
+
+static void usul_footer(void)
+{
+    static const char *const H[] = {"K1: USUL", "FX: OK", "HOME: BACK"};
+    footer(H, 3);
+}
+
+/* ------------------------------------------------------------------------------ Davul-Zurna --- */
+/* UI_SPEC.md 11: the two names big (ZURNA in halk, DAVUL in orkestra), a block that flashes at each davul stroke,
+ * the usul and its beats (the step playing lit), the tempo, the variation and the fill */
+static void dz_names(void)
+{
+    cv_begin(240, 64, K_GROUND);
+    outline(8, 0, 108, 64, 1, K_HALK);
+    kt(14, 8, &PX8, "KEYS", K_DIM);
+    kt_c(62, 28, &PX24, "ZURNA", K_HALK);
+    outline(124, 0, 108, 64, 1, K_ORKESTRA);
+    kt(130, 8, &PX8, "USUL", K_DIM);
+    kt_c(170, 28, &PX24, "DAVUL", K_ORKESTRA);
+    cv_blit(0, 34);
+}
+
+static void dz_flash(uint32_t level)     /* the stroke block, in the DAVUL box */
+{
+    cv_begin(16, 16, K_GROUND);
+    box(0, 0, 16, 16, mix565(K_PANEL, K_ORKESTRA, level), K_LINE, 1);
+    cv_blit(210, 38);
+}
+
+static void dz_usul(void)
+{
+    const sq_pat_t *p = &sq_pats[SQ_DZ];
+    const sq_usul_t *u = &SQ_USULS[p->usul];
+    char t[24], m[8];
+    uint32_t s;
+    cv_begin(240, 56, K_GROUND);
+    t[0] = 0;
+    cat(t, u->name);
+    cat(t, " ");
+    num_text(m, u->num, 0);
+    cat(t, m);
+    cat(t, "/");
+    num_text(m, u->den, 0);
+    cat(t, m);
+    kt(8, 4, &VT20, t, K_TEXT);
+    for (s = 0; s < u->num; s++) {           /* the beats, as on the sequencer's grid, 8 .. 232 */
+        int32_t x = 8 + (sq_cell_x(p, s) - SQ_GRID_X) * 224 / SQ_GRID_W;
+        int32_t x1 = s + 1u < u->num ? 8 + (sq_cell_x(p, s + 1u) - SQ_GRID_X) * 224 / SQ_GRID_W - 2 : 232;
+        int lit = (int32_t)s == dz.head;
+        box(x, 30, x1 - x, 18, lit ? K_TEXT : K_PANEL, K_LINE, 1);
+        {
+            const uint8_t *st = u->pat[sq.fill_now && sq.pat == SQ_DZ ? 3u : p->var % 3u][s];
+            if (st[0] & 7u) {
+                char c[2] = {SQ_STROKES[(st[0] & 7u) - 1u], 0};
+                kt_c((x + x1) / 2, 35, &VTC, c, lit ? K_GROUND : st[0] >> 3 & 1u ? K_TEXT : K_DIM);
+            }
+        }
+    }
+    cv_blit(0, 102);
+}
+
+static void dz_info(void)
+{
+    const sq_pat_t *p = &sq_pats[SQ_DZ];
+    char t[16];
+    uint32_t v;
+    cv_begin(240, 56, K_GROUND);
+    num_text(t, (int32_t)(sq.playing && sq.pat == SQ_DZ ? (sq.bpm_shown + 50u) / 100u : p->bpm), 0);
+    kt(8, 6, &PX24, t, K_TEXT);
+    kt(8 + kw(&PX24, t) + 6, 14, &VT16, "BPM", K_DIM);
+    kt(120, 4, &PX8, "VARIATION", K_DIM);
+    for (v = 0; v < 3u; v++) {
+        static const char *const VN[3] = {"BASE", "V1", "V2"};
+        int on = p->var == v;
+        box(120 + (int32_t)v * 38, 16, 34, 16, on ? K_SELECTED : K_PANEL, on ? K_TEXT : K_LINE, 1);
+        kt_c(137 + (int32_t)v * 38, 20, &VTC, VN[v], on ? K_TEXT : K_DIM);
+    }
+    {
+        int fill = sq.fill_req || (sq.fill_now && sq.pat == SQ_DZ);
+        box(120, 36, 72, 16, fill ? K_SELECTED : K_PANEL, fill ? K_ORKESTRA : K_LINE, 1);
+        kt_c(156, 40, &VTC, "FILL", fill ? K_ORKESTRA : K_DIM);
+    }
+    if (tn.drone)
+        kt(198, 40, &PX8, "MEY", K_ORKESTRA);
+    kt(8, 38, &VT16, sq.playing && sq.pat == SQ_DZ ? "PLAYING" : "STOPPED", sq.playing ? K_TEXT : K_DIM);
+    cv_blit(0, 160);
+}
+
+static void dz_footer(void)
+{
+    static const char *const H[] = {"SELECT: USUL", "PRESET: BPM", "K1: VAR", "K2: FILL"};
+    footer(H, 4);
+}

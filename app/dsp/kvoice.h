@@ -57,6 +57,7 @@ void kv_retune(uint32_t part, uint32_t id, int32_t pitch, int32_t dtet);    /* a
 void kv_part_tuning(uint32_t part, uint32_t mode);              /* KV_TUNE_* */
 void kv_part_note_on(uint32_t part, uint32_t id, int32_t pitch, int32_t dtet, uint32_t vel);   /* any part */
 void kv_part_note_off(uint32_t part, uint32_t id);
+void kv_part_pad(uint32_t part, uint32_t pad, uint32_t vel);   /* a kit part's pad */
 extern volatile int32_t kv_morph_mod;                           /* added to the morph, -1000..1000 */
 
 /* ---- render side (audio interrupt: the clock hook, kv_midi) ---- */

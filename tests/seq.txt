@@ -1,0 +1,326 @@
+# Kochekche Phase 4: step entry, live recording, the makam re-voicing, clear / copy / paste, the chain, the shared
+# clock, Davul-Zurna.
+#   ./build.sh --host && app/build/host/kochekche_host tests/seq.txt seq
+# Notes: seq_lenV_S / seq_degV_S / seq_velV_S / seq_glV_S: voice V (0 LEAD, 1-2 SECTION, 3 BASS) at step S.
+# sqp1: the LEAD part's last note, cents x 10 from MIDI 0 (Rast = G3 = 55000; a comma 22.64 cents).
+wait 300
+tap FX
+wait 200
+tap SEQ
+wait 100
+expect screen 6
+expect seq_pat 1
+# ---- step entry on LEAD (pattern 1, AKSAK)
+tap ENV
+wait 30
+expect seq_track 1
+tap EDIT
+wait 30
+expect seq_focus 1
+key 7 down 100
+wait 40
+key 7 up
+wait 40
+key 9 down 100
+wait 40
+key 9 up
+wait 40
+key 11 down 100
+wait 40
+key 11 up
+wait 40
+expect seq_len0_0 1
+expect seq_deg0_0 0
+expect seq_deg0_1 1
+expect seq_deg0_2 2
+expect seq_cursor 3
+# K1 with no note at the cursor: the next note's length (2)
+turn K1 1
+wait 30
+key 12 down 100
+wait 40
+key 12 up
+wait 40
+expect seq_len0_3 2
+expect seq_deg0_3 3
+expect seq_cursor 5
+# back to step 3 (index 2): K3 glide, K2 velocity, then REC deletes it
+turn SELECT -1
+wait 20
+turn SELECT -1
+wait 20
+turn SELECT -1
+wait 20
+expect seq_cursor 2
+turn K3 1
+wait 20
+expect seq_gl0_2 1
+turn K2 -1
+wait 20
+expect seq_vel0_2 96
+tap REC
+wait 30
+expect seq_len0_2 0
+# ---- SECTION: a two-note chord at the cursor (both voices), then the cursor moves by the length
+tap ENV
+wait 30
+expect seq_track 2
+key 7 down 100
+wait 20
+key 11 down 90
+wait 40
+key 7 up
+key 11 up
+wait 40
+expect seq_len1_2 2
+expect seq_deg1_2 0
+expect seq_len2_2 2
+expect seq_deg2_2 2
+expect seq_cursor 4
+# ---- BASS: F3 is a 4th below the karar (degree -4)
+tap ENV
+wait 30
+key 0 down 100
+wait 40
+key 0 up
+wait 40
+expect seq_deg3_4 -4
+expect seq_cursor 6
+# ---- PERC: D is DUM (pad 2 + 1); the preset copied first (copy on edit)
+tap ENV
+wait 30
+expect seq_track 0
+expect seq_custom 0
+key 9 down 110
+wait 40
+key 9 up
+wait 40
+expect seq_custom 1
+expect seq_perc6 3
+expect seq_perc0 3
+shot 1-step-entry.png
+# ---- play it; edit while it plays (no overload, no stop)
+tap EDIT
+wait 20
+tap EDIT
+wait 20
+expect seq_focus 0
+wav seq.wav
+tap PLAY
+wait 2500
+expect sq_playing 1
+expect sq_notes >4
+expect sq_timing_ok 1
+shot 2-playing.png
+turn K2 3
+wait 30
+turn K3 1
+wait 2300
+expect sq_var 1
+expect overloads 0
+turn K3 -1
+wait 20
+turn K2 -3
+wait 20
+# ---- live recording on LEAD: the track cleared, REC on, E held a moment
+tap ENV
+wait 20
+expect seq_track 1
+tap LFO
+wait 20
+expect seq_len0_0 0
+expect seq_len0_3 0
+tap REC
+wait 20
+expect seq_rec 1
+key 11 down 100
+wait 400
+key 11 up
+wait 30
+tap REC
+wait 2500
+# the recorded E is Segah in RAST (17 commas): 58849
+expect sqp1 >58839
+expect sqp1 <58859
+shot 3-live.png
+# ---- the makam changed under the pattern: HICAZ's 3rd degree is Nim Hicaz (26 commas): 60887
+tap SEL
+wait 50
+expect screen 5
+turn K1 1
+wait 30
+turn K1 1
+wait 30
+turn K1 1
+wait 30
+expect makam 4
+tap SEL
+wait 50
+expect screen 6
+wait 2500
+expect sqp1 >60877
+expect sqp1 <60897
+expect sq_playing 1
+# back to RAST
+tap SEL
+wait 50
+turn K1 -1
+wait 30
+turn K1 -1
+wait 30
+turn K1 -1
+wait 30
+tap SEL
+wait 50
+expect makam 1
+# ---- copy pattern 1, paste into pattern 2 while 1 plays; pattern 2 then plays from the cycle's end
+tap ARP
+wait 30
+turn SELECT 1
+wait 30
+expect seq_pat 2
+press GLO
+wait 20
+tap ARP
+wait 20
+release GLO
+wait 30
+expect seq_usul 0
+expect seq_deg1_2 0
+wait 2500
+expect sq_pat 2
+expect overloads 0
+tap PLAY
+wait 200
+expect sq_playing 0
+# clear pattern 2 (GLO + LFO): its notes gone, the preset back
+press GLO
+wait 20
+tap LFO
+wait 20
+release GLO
+wait 30
+expect seq_len1_2 0
+expect seq_custom 0
+# ---- the chain: slot 1 pattern 1, slot 2 pattern 2 (KARSILAMA, made so again), loop off: plays both, stops
+tap FX
+wait 30
+expect screen 7
+turn K1 1
+wait 30
+shot 4-usul-picker.png
+tap FX
+wait 30
+expect screen 6
+expect seq_usul 1
+tap EDIT
+wait 20
+tap EDIT
+wait 20
+expect seq_focus 2
+turn PRESET 1
+wait 20
+turn SELECT 1
+wait 20
+turn PRESET 1
+wait 20
+turn PRESET 1
+wait 20
+expect chain0 1
+expect chain1 2
+turn K1 -1
+wait 20
+shot 5-chain.png
+tap PLAY
+wait 1200
+expect sq_pat 1
+wait 2000
+expect sq_pat 2
+wait 2500
+expect sq_playing 0
+# loop on: it goes round
+turn K1 1
+wait 20
+tap PLAY
+wait 6000
+expect sq_playing 1
+expect sq_cycles >2
+expect overloads 0
+tap PLAY
+wait 200
+tap EDIT
+wait 20
+expect seq_focus 0
+# ---- one clock: the demo and the sequencer take it in turn
+tap HOME
+wait 50
+expect screen 1
+tap PLAY
+wait 500
+expect owner 1
+expect playing 1
+tap SEQ
+wait 100
+expect screen 6
+expect playing 0
+tap PLAY
+wait 500
+expect owner 2
+expect mclk >10
+tap PLAY
+wait 200
+expect owner 0
+# ---- Davul-Zurna: SEQ held + PLAY
+press SEQ
+wait 20
+tap PLAY
+wait 20
+release SEQ
+wait 100
+expect screen 8
+expect sq_playing 1
+expect sq_pat 17
+expect dz_usul 0
+key 11 down 100
+wait 300
+expect keys_notes 1
+key 11 up
+wait 300
+expect sq_strokes >2
+shot 6-dz.png
+# the usul on the fly: lands at the cycle's end
+turn SELECT 1
+wait 30
+expect dz_usul 1
+wait 2600
+expect sq_usul 1
+expect sq_bpm 26000
+# tempo
+turn PRESET 1
+wait 20
+turn PRESET 1
+wait 2600
+expect sq_bpm 26200
+# variation and fill
+turn K1 1
+wait 2600
+expect sq_var 1
+turn K2 1
+wait 2300
+shot 7-dz-fill.png
+# the mey drone
+tap FX
+wait 1500
+expect drone 1
+expect drone_notes 1
+shot 8-dz-mey.png
+tap FX
+wait 1500
+expect drone 0
+expect overloads 0
+wavstop
+# out: HOME (the davul stops, the keyboard's own instrument back)
+tap HOME
+wait 100
+expect screen 1
+expect sq_playing 0

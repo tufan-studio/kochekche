@@ -213,6 +213,11 @@ void kv_part_note_off(uint32_t part, uint32_t id)
     if (part < KV_PARTS)
         post(EV_OFF, part, id, 0, 0);
 }
+void kv_part_pad(uint32_t part, uint32_t pad, uint32_t vel)
+{
+    if (part < KV_PARTS)
+        post(EV_PAD, part, pad % KV_PADS, 0, vel ? vel : 1u);
+}
 void kv_part_tuning(uint32_t part, uint32_t mode)
 {
     if (part < KV_PARTS)

@@ -97,6 +97,22 @@ tn_pitch_t tn_degree(int32_t deg, int black)
     return tn_at(tn_pos(deg, black));
 }
 
+tn_pitch_t tn_cell(int32_t deg, int black, int32_t comma)
+{
+    if (tn_western())
+        return tn_degree(deg, black);
+    return tn_at(tn_pos(deg, black) + comma);
+}
+
+int32_t tn_cell_midi(int32_t deg, int black, int32_t comma, int32_t *cents)
+{
+    tn_pitch_t p = tn_cell(deg, black, comma);
+    int32_t n = (p.pitch + KV_SEMI / 2) / KV_SEMI;
+    if (cents)
+        *cents = (p.pitch - n * KV_SEMI) / KV_CENT;
+    return n;
+}
+
 tn_pitch_t tn_drone(int fifth)
 {
     if (tn_western())

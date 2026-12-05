@@ -1,0 +1,393 @@
+# Kochekche Phase 4: every usul plays its percussion in time, its long beats long (the aksak feel).
+#   ./build.sh --host && app/build/host/kochekche_host tests/usuls.txt usuls
+# Pattern N starts as usul N (1 AKSAK .. 12 ZEYBEK). sq_gridN: step N's start in the cycle, ticks (480 a base note);
+# the feel (40 by default) takes 96 ticks off each 3-group (3:2 strict at 0, 2.5:2 at 100).
+# sq_timing_ok: every step within one engine step (32 samples) of its exact time since the start.
+wait 300
+tap FX
+wait 200
+expect screen 1
+tap SEQ
+wait 100
+expect screen 6
+shot 0-seq.png
+wav usuls.wav
+# 1 AKSAK 9/8 2+2+2+3 at 240
+expect seq_usul 0
+tap PLAY
+wait 4700
+expect sq_playing 1
+expect sq_usul 0
+expect sq_n 9
+expect sq_grid9 4224
+expect sq_cycles >1
+expect sq_strokes >3
+expect sq_timing_ok 1
+expect sq_bpm 24000
+expect owner 2
+expect mclk >10
+shot 1-aksak.png
+tap PLAY
+wait 200
+expect sq_playing 0
+turn SELECT 1
+wait 50
+# 2 KARSILAMA 9/8 2+2+2+3 at 260
+expect seq_usul 1
+tap PLAY
+wait 4361
+expect sq_playing 1
+expect sq_usul 1
+expect sq_n 9
+expect sq_grid9 4224
+expect sq_cycles >1
+expect sq_strokes >3
+expect sq_timing_ok 1
+expect sq_bpm 26000
+expect owner 2
+expect mclk >10
+shot 2-karsilama.png
+tap PLAY
+wait 200
+expect sq_playing 0
+turn SELECT 1
+wait 50
+# 3 AKSAK SEMAI 10/8 3+2+2+3 at 200
+expect seq_usul 2
+tap PLAY
+wait 6060
+expect sq_playing 1
+expect sq_usul 2
+expect sq_n 10
+expect sq_grid10 4608
+expect sq_cycles >1
+expect sq_strokes >3
+expect sq_timing_ok 1
+expect sq_bpm 20000
+expect owner 2
+expect mclk >10
+shot 3-aksak_semai.png
+tap PLAY
+wait 200
+expect sq_playing 0
+turn SELECT 1
+wait 50
+# 4 DEVRI HINDI 7/8 3+2+2 at 180
+expect seq_usul 3
+tap PLAY
+wait 4833
+expect sq_playing 1
+expect sq_usul 3
+expect sq_n 7
+expect sq_grid7 3264
+expect sq_cycles >1
+expect sq_strokes >3
+expect sq_timing_ok 1
+expect sq_bpm 18000
+expect owner 2
+expect mclk >10
+shot 4-devri_hindi.png
+tap PLAY
+wait 200
+expect sq_playing 0
+turn SELECT 1
+wait 50
+# 5 DEVRI TURAN 7/8 2+2+3 at 220
+expect seq_usul 4
+tap PLAY
+wait 4009
+expect sq_playing 1
+expect sq_usul 4
+expect sq_n 7
+expect sq_grid7 3264
+expect sq_cycles >1
+expect sq_strokes >3
+expect sq_timing_ok 1
+expect sq_bpm 22000
+expect owner 2
+expect mclk >10
+shot 5-devri_turan.png
+tap PLAY
+wait 200
+expect sq_playing 0
+turn SELECT 1
+wait 50
+# 6 TURK AKSAGI 5/8 2+3 at 220
+expect seq_usul 5
+tap PLAY
+wait 2918
+expect sq_playing 1
+expect sq_usul 5
+expect sq_n 5
+expect sq_grid5 2304
+expect sq_cycles >1
+expect sq_strokes >3
+expect sq_timing_ok 1
+expect sq_bpm 22000
+expect owner 2
+expect mclk >10
+shot 6-turk_aksagi.png
+tap PLAY
+wait 200
+expect sq_playing 0
+turn SELECT 1
+wait 50
+# 7 SEMAI 6/8 3+3 at 180
+expect seq_usul 6
+tap PLAY
+wait 4033
+expect sq_playing 1
+expect sq_usul 6
+expect sq_n 6
+expect sq_grid6 2688
+expect sq_cycles >1
+expect sq_strokes >3
+expect sq_timing_ok 1
+expect sq_bpm 18000
+expect owner 2
+expect mclk >10
+shot 7-semai.png
+tap PLAY
+wait 200
+expect sq_playing 0
+turn SELECT 1
+wait 50
+# 8 SOFYAN 4/4 2+2 at 100
+expect seq_usul 7
+tap PLAY
+wait 5100
+expect sq_playing 1
+expect sq_usul 7
+expect sq_n 4
+expect sq_grid4 1920
+expect sq_cycles >1
+expect sq_strokes >3
+expect sq_timing_ok 1
+expect sq_bpm 10000
+expect owner 2
+expect mclk >10
+shot 8-sofyan.png
+tap PLAY
+wait 200
+expect sq_playing 0
+turn SELECT 1
+wait 50
+# 9 DUYEK 8/8 2+2+2+2 at 200
+expect seq_usul 8
+tap PLAY
+wait 5100
+expect sq_playing 1
+expect sq_usul 8
+expect sq_n 8
+expect sq_grid8 3840
+expect sq_cycles >1
+expect sq_strokes >3
+expect sq_timing_ok 1
+expect sq_bpm 20000
+expect owner 2
+expect mclk >10
+shot 9-duyek.png
+tap PLAY
+wait 200
+expect sq_playing 0
+turn SELECT 1
+wait 50
+# 10 CIFTETELLI 8/8 3+3+2 at 220
+expect seq_usul 9
+tap PLAY
+wait 4445
+expect sq_playing 1
+expect sq_usul 9
+expect sq_n 8
+expect sq_grid8 3648
+expect sq_cycles >1
+expect sq_strokes >3
+expect sq_timing_ok 1
+expect sq_bpm 22000
+expect owner 2
+expect mclk >10
+shot 10-ciftetelli.png
+tap PLAY
+wait 200
+expect sq_playing 0
+turn SELECT 1
+wait 50
+# 11 HORON 7/16 2+2+3 at 480
+expect seq_usul 10
+tap PLAY
+wait 2000
+expect sq_playing 1
+expect sq_usul 10
+expect sq_n 7
+expect sq_grid7 3264
+expect sq_cycles >1
+expect sq_strokes >3
+expect sq_timing_ok 1
+expect sq_bpm 48000
+expect owner 2
+expect mclk >10
+shot 11-horon.png
+tap PLAY
+wait 200
+expect sq_playing 0
+turn SELECT 1
+wait 50
+# 12 ZEYBEK 9/4 2+2+2+3 at 70
+expect seq_usul 11
+tap PLAY
+wait 15385
+expect sq_playing 1
+expect sq_usul 11
+expect sq_n 9
+expect sq_grid9 4224
+expect sq_cycles >1
+expect sq_strokes >3
+expect sq_timing_ok 1
+expect sq_bpm 7000
+expect owner 2
+expect mclk >10
+shot 12-zeybek.png
+tap PLAY
+wait 200
+expect sq_playing 0
+# the aksak feel on AKSAK (pattern 1): strict 3:2, then the most relaxed
+turn SELECT -11
+wait 50
+expect seq_usul 0
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+turn K2 -1
+wait 20
+expect seq_feel 0
+tap PLAY
+wait 600
+expect sq_grid7 3360
+expect sq_grid9 4320
+expect sq_timing_ok 1
+tap PLAY
+wait 100
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+turn K2 5
+wait 20
+expect seq_feel 100
+tap PLAY
+wait 600
+expect sq_grid7 3280
+expect sq_grid9 4080
+expect sq_timing_ok 1
+tap PLAY
+wait 100
+wavstop

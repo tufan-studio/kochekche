@@ -48,5 +48,9 @@ uint32_t tn_edits(void);                             /* edits not zero in the cu
 int tn_western(void);                                /* the current entry is WESTERN: no makam */
 tn_pitch_t tn_drone(int fifth);                      /* the drone's note: the karar an octave down (+ a fifth) */
 void tn_karar_name(char *out);                       /* the karar's perde name ("C" on WESTERN) */
+tn_pitch_t tn_cell(int32_t deg, int black, int32_t comma);   /* a stored note (the sequencer): degree, its alternate,
+                                                      * a comma offset; read by the audio side too */
+int32_t tn_cell_midi(int32_t deg, int black, int32_t comma, int32_t *cents);   /* the nearest MIDI note, the rest in
+                                                      * cents (an export: MIDI note + pitch bend) */
 tn_pitch_t tn_midi(int32_t note);                    /* a score's 12-TET note; its makam twin the nearest AEU perde */
 void tn_perde_name(int32_t pos, char *out);          /* "EVICH", "CHARGAH -1" (16 bytes) */
