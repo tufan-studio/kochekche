@@ -1,0 +1,20 @@
+{
+  "name": "ULVI",
+  "bpm": 160,
+  "midi": "Presto_piccolo_then_tutti.mid",
+  "include_optional": true,
+  "loop": "bar",
+  "lanes": [
+    {"name": "LEAD", "inst": "ZURNA", "voices": 1, "prio": 5, "gain_db": 0,
+     "tracks": ["Piccolo"]},
+    {"name": "SECTION", "inst": "KAVAL", "voices": 4, "prio": 1, "gain_db": -4,
+     "tracks": ["Flute 1", "Flute 2",
+                {"track": "Alto flute", "optional": true},
+                {"track": "Bass flute", "optional": true}]},
+    {"name": "BASS", "inst": "MEY", "voices": 1, "prio": 4, "gain_db": 0,
+     "tracks": ["Bassoon"]},
+    {"name": "PERC", "inst": "KIT", "voices": 4, "prio": 3, "gain_db": -2,
+     "tracks": [{"track": "Timpani", "pad": "C", "pitched": true},
+                {"track": "Bells", "pad": "G"}]}
+  ]
+}

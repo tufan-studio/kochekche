@@ -1,7 +1,12 @@
 # Kochekche: every screen, for comparing with UI_SPEC.md.
 #   ./build.sh --host && app/build/host/kochekche_host tests/screens.txt shots
 splashshot 1-splash.png
-wait 1700
+wait 300
+expect screen 0
+expect playing 1
+tap FX
+wait 20
+expect playing 0
 expect screen 1
 key 7 down 100
 wait 300

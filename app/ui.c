@@ -466,3 +466,71 @@ static void ovl_caption(void)
     kt_r(229, 4, &VT16, c, K_DIM);
     cv_blit(0, 188);
 }
+
+/* ------------------------------------------------------------------------------ the demo screen --- */
+/* UI_SPEC.md 6: stripe; header DEMO - PRESTO | 176 BPM  4/4; four lane rows (lane, Halk, Orkestra, activity);
+ * the morph bar; the song's progress with BAR nn:b; footer hints. */
+#define DEMO_ROW_Y(i) (34 + (int32_t)(i) * 22)
+#define DEMO_MORPH_Y 128
+#define DEMO_PROG_Y 160
+
+static void st_demo(void);
+
+static void demo_header(void) { header(ui.hdr_label, st_demo); }
+
+static void demo_row(uint32_t i)         /* the lane's names; its activity block is its own region */
+{
+    const ksong_t *s = pl_song();
+    cv_begin(212, 20, K_GROUND);
+    if (s && i < s->nlanes) {
+        const ksong_lane_t *ln = &s->lane[i];
+        const char *h = ln->inst < KV_MELODIC ? kv_info(ln->inst)->halk : kv_kit()->halk;
+        const char *o = ln->inst < KV_MELODIC ? kv_info(ln->inst)->ork : kv_kit()->ork;
+        kt(10, 5, &VT16, ln->name, K_DIM);
+        kt(62, 5, &VT16, h, K_HALK);
+        kt(114, 5, fit(o, 96, 0), o, K_ORKESTRA);
+    } else if (!s && i == 1u) {
+        kt_c(120, 5, &PX16, "NO SONG", K_TEXT);
+    } else if (!s && i == 2u) {
+        kt_c(120, 5, &VT16, "run tools/midi2song.py", K_DIM);
+    }
+    cv_blit(0, DEMO_ROW_Y(i));
+}
+
+static void demo_act(uint32_t i, uint32_t level)   /* the lane's activity: text colour at a note, fading */
+{
+    const ksong_t *s = pl_song();
+    cv_begin(16, 20, K_GROUND);
+    if (s && i < s->nlanes)
+        box(2, 4, 12, 12, mix565(K_PANEL, K_TEXT, level), K_LINE, 1);
+    cv_blit(214, DEMO_ROW_Y(i));
+}
+
+static void demo_prog(uint32_t tick, uint32_t length, uint32_t bar, uint32_t beat)
+{
+    char t[12];
+    int32_t w = length ? (int32_t)(tick * 222u / length) : 0, x;      /* (a song under 19 M ticks) */
+    cv_begin(240, 30, K_GROUND);
+    box(8, 0, 224, 5, K_PANEL, K_LINE, 1);
+    if (w > 0)
+        cv_rect(9, 1, w, 3, K_TEXT);
+    x = kt(8, 16, &PX8, "BAR", K_DIM) + 5;
+    num_text(t, (int32_t)bar, 2);
+    cat(t, ":");
+    {
+        char b[4];
+        num_text(b, (int32_t)beat, 0);
+        cat(t, b);
+    }
+    kt(x, 14, &VT16, t, K_TEXT);
+    kt_c(120, 14, &VT16, pl.playing ? "PLAYING" : "STOPPED", pl.playing ? K_TEXT : K_DIM);
+    kt_r(232, 14, &VT16, pl.loop ? "LOOP ON" : "LOOP OFF", K_DIM);
+    cv_blit(0, DEMO_PROG_Y);
+}
+
+static void demo_footer(void)
+{
+    static const char *const H[] = {"PLAY: START", "EDIT: LOOP", "OCT: TEMPO", "HOME: BACK"};
+    static const char *const S[] = {"PLAY: STOP", "EDIT: LOOP", "OCT: TEMPO", "HOME: BACK"};
+    footer(pl.playing ? S : H, 4);
+}

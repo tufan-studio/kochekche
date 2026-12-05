@@ -12,9 +12,17 @@
  *   SAVE            store the instrument, octave, morph and knobs of every instrument
  *   GLO (held)      the header shows the render's load and the notes rendered (measuring polyphony)
  *   MASTER          volume (the platform's)
- * FX, SEL, ENV, LFO, ARP, SEQ, PLAY, REC and ALGO are left free for the later phases (tuning, usul, song player). */
+ * Phase 2a, the demo (player.c):
+ *   at power-on     the splash stays while the demo plays once, every lane at 50 % Halk / 50 % Orkestra; any
+ *                   button or knob ends it (the music stops, the Play screen comes)
+ *   PLAY            any screen: open the Demo screen and play (playing: stop); on the Demo screen: play / stop
+ *   on the Demo screen: EDIT loop on / off; OCT- / OCT+ tempo -/+ 4 BPM (reset at stop); HOME back to Play (the
+ *   demo plays on); K4 morphs the whole ensemble (the keyboard's instrument too); K1..K3 BRIGHT, VIBRATO, ATTACK
+ *   on every lane, as offsets from each instrument's own (K1 is the drums' SNAP); the keys play as ever.
+ * FX, SEL, ENV, LFO, ARP, SEQ, REC and ALGO are left free for the later phases (SEQ: the usul sequencer). */
 #include "fastmath.h"
 #include "dsp/kvoice.h"
+#include "player.c"
 
 /* ------------------------------------------------------------------------------------- settings --- */
 #define SET_MAGIC 0x4B434B31u            /* "KCK1" */
@@ -54,12 +62,14 @@ static void settings_load(void)
 }
 
 /* ------------------------------------------------------------------------------------- UI state --- */
-enum { SCR_SPLASH, SCR_PLAY, SCR_BROWSE, SCR_MORPH };
+enum { SCR_SPLASH, SCR_PLAY, SCR_BROWSE, SCR_MORPH, SCR_DEMO };
 enum {                                   /* the regions of the screen shown (dirty bits) */
     D_HEADER = 1u << 0, D_TITLE = 1u << 1, D_MORPH = 1u << 2, D_FOOTER = 1u << 3,
     D_KNOB0 = 1u << 4,                   /* .. 1u << 7 */
     D_ITEM0 = 1u << 8,                   /* pads 0..7 / rows 0..8: .. 1u << 16 */
     D_OBOX = 1u << 20, D_OPCT = 1u << 21, D_OMETER = 1u << 22, D_OCAP = 1u << 23, D_OHEAD = 1u << 24,
+    D_ACT0 = 1u << 25,                   /* the demo's activity blocks 0..3: .. 1u << 28 */
+    D_PROG = 1u << 29,
     D_ALL = 0x7FFFFFFFu
 };
 static struct {
@@ -73,7 +83,21 @@ static struct {
     uint32_t keys, btn;
     char hdr_label[24], msg[24];
     char status_shown[40];               /* the header's status as last drawn */
+    uint32_t npk, npk_acc, npk_t;        /* GLO: the most FM notes in the last half second */
+    uint32_t npk_all;                    /* the most since the start (the host's tests) */
 } ui;
+
+/* the demo screen's own controls (not saved) and what it shows */
+static struct {
+    uint8_t knob[3];                     /* K1..K3: offsets around 50 for every lane */
+    uint8_t morph;                       /* K4: the ensemble's, 0..100 (50 at power-on, as the splash plays it) */
+    uint32_t hit_seen[PL_LANES], lit_t[PL_LANES], lit_shown[PL_LANES];
+    uint32_t prog_shown;                 /* the progress as last drawn: bar << 16 | beat << 12 | px */
+    uint8_t playing_shown, loop_shown;
+    uint8_t boot;                        /* the splash's demo: 1 asked, 2 playing, 0 none or over */
+} demo = {{50, 50, 50}, 50, {0}, {0}, {0}, 0xFFFFFFFFu, 0, 0, 0};
+
+static void splash_end(void);
 
 static const char *const BTN_WORD[NB] = {"FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "HOME", "SAVE", "ARP", "SEQ",
                                          "PLAY", "REC", "OCT-", "OCT+"};
@@ -89,13 +113,35 @@ static void status_text(char *dim, char *key)
         cat(key, ui.msg);
         return;
     }
-    if (ui.btn >> B_GLO & 1u) {          /* the diagnostic: load and notes rendered */
+    if (ui.btn >> B_GLO & 1u) {          /* the diagnostic: load and the most FM notes rendered (0.5 s) */
         cat(dim, "CPU ");
         num_text(t, (int32_t)plat_cpu_pct(), 0);
         cat(dim, t);
         cat(dim, "%  N ");
-        num_text(t, (int32_t)kv_cost(), 0);
+        num_text(t, (int32_t)ui.npk, 0);
         cat(key, t);
+        return;
+    }
+    if (ui.screen == SCR_DEMO) {         /* key: the tempo; dim: BPM, the nudge, the meter */
+        const ksong_t *s = pl_song();
+        if (!s) {
+            cat(dim, "NO SONG");
+            return;
+        }
+        num_text(t, (int32_t)(pl_bpm() + 50u) / 100, 0);
+        cat(key, t);
+        cat(dim, " BPM");
+        if (pl.nudge) {
+            cat(dim, pl.nudge > 0 ? " +" : " ");
+            num_text(t, pl.nudge / 100, 0);
+            cat(dim, t);
+        }
+        cat(dim, "  ");
+        num_text(t, pl.playing ? pl.num : s->num, 0);
+        cat(dim, t);
+        cat(dim, "/");
+        num_text(t, pl.playing ? pl.den : s->den, 0);
+        cat(dim, t);
         return;
     }
     if (set.inst == KV_KIT) {
@@ -112,7 +158,7 @@ static void status_text(char *dim, char *key)
     cat(dim, t);
     cat(dim, "  ");
     cat(key, "V ");
-    num_text(t, (int32_t)kv_notes(), 0);
+    num_text(t, (int32_t)kv_part_notes(0), 0);
     cat(key, t);
     cat(key, "/");
     num_text(t, (int32_t)kv_capacity(), 0);
@@ -133,6 +179,19 @@ static void st_draw(const char *tail)    /* the status, right-aligned: dim part,
 }
 static void st_play(void) { st_draw(0); }
 static void st_kit(void) { st_draw(plat_ms() < ui.msg_until || (ui.btn >> B_GLO & 1u) ? 0 : " - KEYS C-G"); }
+static void st_demo(void)                /* the tempo first (key colour), then BPM and the meter */
+{
+    char dim[32], key[24];
+    int32_t x;
+    if (plat_ms() < ui.msg_until || (ui.btn >> B_GLO & 1u) || !pl_song()) {
+        st_draw(0);
+        return;
+    }
+    status_text(dim, key);
+    x = 232 - kw(&VT16, key) - kw(&VT16, dim);
+    x = kt(x, 6, &VT16, key, K_TEXT);
+    kt(x, 6, &VT16, dim, K_DIM);
+}
 
 /* -------------------------------------------------------------------------------------- screens --- */
 static uint32_t play_screen_of(void) { return SCR_PLAY; }
@@ -143,6 +202,28 @@ static void enter(uint32_t screen)
     lcd_fill(0, 0, 240, 240, K_GROUND);
     stripe();
     ui.dirty = D_ALL;
+}
+
+/* the progress as it plays (stopped: the top): bar, beat and the bar's pixels, packed to see a change */
+static uint32_t demo_prog_now(uint32_t *tick, uint32_t *len, uint32_t *bar, uint32_t *beat)
+{
+    const ksong_t *s = pl_song();
+    uint32_t t = pl.playing ? pl.tick : 0u, l = s ? s->length : 1u, ppq = s ? s->ppq : 480u;
+    uint32_t num = pl.playing ? pl.num : s ? s->num : 4u, den = pl.playing ? pl.den : s ? s->den : 4u;
+    uint32_t beat_t = ppq * 4u / (den ? den : 4u), bar_t = beat_t * (num ? num : 4u);
+    *tick = t;
+    *len = l;
+    *bar = t / bar_t + 1u;
+    *beat = t % bar_t / beat_t + 1u;
+    return *bar << 16 | *beat << 12 | t * 222u / l | (uint32_t)pl.playing << 31 |
+           (uint32_t)pl.loop << 30;
+}
+
+static void demo_prog_draw(void)
+{
+    uint32_t t, l, b, bt;
+    demo.prog_shown = demo_prog_now(&t, &l, &b, &bt);
+    demo_prog(t, l, b, bt);
 }
 
 static void draw_dirty(void)
@@ -188,6 +269,31 @@ static void draw_dirty(void)
         if (d & D_FOOTER)
             browse_footer();
         break;
+    case SCR_DEMO: {
+        const ksong_t *s = pl_song();
+        if (d & D_HEADER) {
+            ui.hdr_label[0] = 0;
+            cat(ui.hdr_label, "DEMO");
+            if (s) {
+                cat(ui.hdr_label, " - ");
+                cat(ui.hdr_label, s->name);
+            }
+            demo_header();
+        }
+        for (i = 0; i < 4u; i++) {
+            if (d & (D_ITEM0 << i))
+                demo_row(i);
+            if (d & (D_ACT0 << i))
+                demo_act(i, demo.lit_shown[i]);
+        }
+        if (d & D_MORPH)
+            morph_bar(DEMO_MORPH_Y, demo.morph);
+        if (d & D_PROG)
+            demo_prog_draw();
+        if (d & D_FOOTER)
+            demo_footer();
+        break;
+    }
     case SCR_MORPH:
         if (d & D_OHEAD)
             ovl_header();
@@ -220,6 +326,41 @@ static void choose(uint32_t inst)
     set.inst = (uint8_t)inst;
     set_dirty = 1;
     apply_instrument();
+}
+
+/* the demo's knobs on its lanes: each instrument's own values moved by the knob's distance from 50; the morph on
+ * every lane, and on the keyboard while the Demo screen is up */
+static void demo_apply(void)
+{
+    const ksong_t *s = pl_song();
+    uint32_t i, k;
+    for (i = 0; s && i < s->nlanes && i < PL_LANES; i++) {
+        uint32_t part = PL_PART0 + i, inst = s->lane[i].inst;
+        if (inst == KV_KIT) {
+            kv_part_knob(part, 0, 50);
+            kv_part_knob(part, 1, kv_kit()->knob[1]);
+            kv_part_knob(part, 2, (int32_t)kv_kit()->knob[2] + demo.knob[0] - 50);   /* K1: SNAP */
+        } else {
+            for (k = 0; k < 3u; k++)
+                kv_part_knob(part, k, (int32_t)kv_info(inst)->knob[k] + demo.knob[k] - 50);
+        }
+        kv_part_morph(part, demo.morph * 10);
+    }
+    if (ui.screen == SCR_DEMO)
+        kv_set_morph(demo.morph * 10);
+}
+
+static void demo_open(void)
+{
+    ui.pinned = 0;
+    enter(SCR_DEMO);
+    demo_apply();
+}
+
+static void demo_close(void)             /* back to Play: the keyboard's instrument has its own morph again */
+{
+    enter(SCR_PLAY);
+    kv_set_morph(set.morph[set.inst] * 10);
 }
 
 /* a key's pitch: 12-TET now; Phase 2's makam grid replaces this (any fine pitch is allowed by kvoice) */
@@ -258,7 +399,9 @@ void app_init(void)
 {
     settings_load();
     kv_init();
+    pl_init();
     apply_instrument();
+    demo_apply();
 }
 
 void app_say(const char *a, const char *b)
@@ -279,14 +422,40 @@ void app_say(const char *a, const char *b)
 }
 
 /* ------------------------------------------------------------------------------------------ input --- */
+static void demo_knob(uint32_t k, int32_t e)
+{
+    /* (no pointer chosen between demo.morph and demo.knob[k]: morph sits right after knob[2], so the device's compiler
+     * took &knob[3] for it, a write past the array, and dropped the store: K4 did nothing on the device) */
+    int32_t step = e > 1 || e < -1 ? e * 2 : e;
+    int32_t old = k == 3u ? demo.morph : demo.knob[k % 3u];
+    int32_t nv = clamp(old + step, 0, 100);
+    if (nv == old)
+        return;
+    if (k == 3u)
+        demo.morph = (uint8_t)nv;
+    else
+        demo.knob[k % 3u] = (uint8_t)nv;
+    demo_apply();
+    if (k == 3u) {
+        ui.dirty |= D_MORPH;
+    } else {                             /* no gauges here: the value in the header */
+        char t[12];
+        num_text(t, nv, 0);
+        app_say(KNOB_NAME[0][k], t);
+    }
+}
+
 static void knob_turn(uint32_t k, int32_t e)
 {
     int32_t step = e > 1 || e < -1 ? e * 2 : e;     /* a fast turn goes further */
-    uint8_t *v = k == 3u ? &set.morph[set.inst] : &set.knob[set.inst][k];
-    int32_t nv = clamp((int32_t)*v + step, 0, 100);
-    if (nv == *v)
+    int32_t old = k == 3u ? set.morph[set.inst] : set.knob[set.inst][k % 3u];   /* (as demo_knob: no pointer) */
+    int32_t nv = clamp(old + step, 0, 100);
+    if (nv == old)
         return;
-    *v = (uint8_t)nv;
+    if (k == 3u)
+        set.morph[set.inst] = (uint8_t)nv;
+    else
+        set.knob[set.inst][k % 3u] = (uint8_t)nv;
     set_dirty = 1;
     if (k == 3u) {
         kv_set_morph(nv * 10);
@@ -332,7 +501,41 @@ static void instrument_step(int32_t d)
 
 static void button(uint32_t b)
 {
+    if (ui.screen == SCR_DEMO && b != B_PLAY && b != B_SAVE &&
+        !((b == B_OCTDN || b == B_OCTUP) && (ui.btn & (1u << B_OCTDN)) && (ui.btn & (1u << B_OCTUP)))) {
+        switch (b) {                     /* the Demo screen's own */
+        case B_HOME:
+            demo_close();
+            break;
+        case B_EDIT:
+            pl.loop = !pl.loop;
+            break;
+        case B_OCTDN:
+        case B_OCTUP:
+            pl_nudge(b == B_OCTUP ? 400 : -400);
+            ui.dirty |= D_HEADER;
+            break;
+        default:
+            break;
+        }
+        return;
+    }
     switch (b) {
+    case B_PLAY:
+        if (ui.screen == SCR_DEMO) {
+            if (pl.playing || pl.req_start)
+                pl_stop();
+            else if (KSONG_N)
+                pl_start();
+        } else if (pl.playing) {
+            pl_stop();
+        } else {
+            demo_open();
+            if (KSONG_N)
+                pl_start();
+        }
+        ui.dirty |= D_HEADER;
+        break;
     case B_HOME:
         if (ui.screen == SCR_BROWSE) {
             enter(SCR_PLAY);
@@ -406,7 +609,10 @@ static void input(void)
     for (k = 0; k < NB; k++)
         if ((btn >> k & 1u) && !(ui.btn >> k & 1u)) {
             ui.btn = btn;                /* (both octave buttons: seen together) */
-            button(k);
+            if (ui.screen == SCR_SPLASH) /* the splash: a button only ends it */
+                splash_end();
+            else
+                button(k);
         }
     if ((btn ^ ui.btn) >> B_GLO & 1u)
         ui.dirty |= D_HEADER;
@@ -415,8 +621,15 @@ static void input(void)
     for (k = 0; k < NE; k++) {
         if ((e = plat_enc((int)k)) == 0)
             continue;
-        if (ui.screen == SCR_SPLASH)
+        if (ui.screen == SCR_SPLASH) {   /* a knob too */
+            splash_end();
             continue;
+        }
+        if (ui.screen == SCR_DEMO) {
+            if (k >= EN_K1 && k <= EN_K4)
+                demo_knob(k - EN_K1, e);
+            continue;
+        }
         if (ui.screen == SCR_BROWSE && (k == EN_K1 || k == EN_SELECT || k == EN_PRESET)) {
             browse_move(e > 0 ? 1 : -1);
         } else if (k >= EN_K1 && k <= EN_K4) {
@@ -443,18 +656,51 @@ static void input(void)
             lit |= 1u << B_OCTUP;
         if (set_dirty)
             lit |= 1u << B_SAVE;
+        if (pl.playing)
+            lit |= 1u << B_PLAY;
+        if (ui.screen == SCR_DEMO) {     /* here OCT is the tempo, EDIT the loop: their lights say so */
+            lit &= ~(1u << B_OCTDN | 1u << B_OCTUP);
+            if (pl.nudge < 0)
+                lit |= 1u << B_OCTDN;
+            if (pl.nudge > 0)
+                lit |= 1u << B_OCTUP;
+            if (pl.loop)
+                lit |= 1u << B_EDIT;
+        }
         plat_lights(lit | btn, keys, 0, pads, 1);
     }
 }
 
 void app_input_only(void) { input(); }
 
+void app_redraw(void)                    /* (the stripe is no region: drawn with the rest) */
+{
+    if (ui.screen != SCR_SPLASH)
+        enter(ui.screen);
+}
+
 void app_ui_init(void)
 {
     touch_on(1);
     ui.t_boot = plat_ms();
-    ui.screen = SCR_SPLASH;              /* app_splash drew it; it stays 1.5 s */
+    ui.screen = SCR_SPLASH;              /* app_splash drew it; it stays 1.5 s, or while the demo plays */
     ui.sel = set.inst;
+    if (KSONG_N) {                       /* the demo once, half Halk, half Orkestra (demo.morph's 50) */
+        demo_apply();
+        pl.loop = 0;
+        pl_start();
+        demo.boot = 1;
+    }
+}
+
+static void splash_end(void)             /* the splash's demo over or cut short: the Play screen */
+{
+    if (demo.boot) {
+        pl_stop();
+        demo.boot = 0;
+    }
+    pl.loop = 1;
+    enter(SCR_PLAY);
 }
 
 void app_frame(void)
@@ -463,8 +709,14 @@ void app_frame(void)
     char dim[32], key[24], st[56];
     input();
     if (ui.screen == SCR_SPLASH) {
-        if (now - ui.t_boot >= 1500u)
-            enter(SCR_PLAY);
+        if (demo.boot == 1u && pl.playing)
+            demo.boot = 2;               /* (started: from here its end ends the splash) */
+        if (demo.boot == 2u && !pl.playing) {
+            demo.boot = 0;
+            splash_end();
+        } else if (!demo.boot && now - ui.t_boot >= 1500u) {
+            splash_end();
+        }
         return;
     }
     if (ui.screen == SCR_MORPH && !ui.pinned && now >= ui.ovl_until)
@@ -477,6 +729,41 @@ void app_frame(void)
     if (ui.msg_until && now >= ui.msg_until) {
         ui.msg_until = 0;
         ui.dirty |= D_HEADER;
+    }
+    {                                    /* GLO's N: the most FM notes over the last half second */
+        uint32_t c = kv_cost_peak();
+        if (c > ui.npk_acc)
+            ui.npk_acc = c;
+        if (c > ui.npk_all)
+            ui.npk_all = c;
+        if (now >= ui.npk_t) {
+            ui.npk = ui.npk_acc;
+            ui.npk_acc = 0;
+            ui.npk_t = now + 500u;
+        }
+    }
+    if (ui.screen == SCR_DEMO) {         /* the lanes' activity (lit at a note, gone in 150 ms), the progress */
+        uint32_t t, l, b, bt, pr;
+        for (i = 0; i < PL_LANES && i < 4u; i++) {
+            uint32_t h = pl.hits[i], lv, age;
+            if (h != demo.hit_seen[i]) {
+                demo.hit_seen[i] = h;
+                demo.lit_t[i] = now;
+            }
+            age = now - demo.lit_t[i];
+            lv = demo.lit_t[i] && age < 150u ? 255u - age * 255u / 150u : 0u;
+            if (lv != demo.lit_shown[i]) {
+                demo.lit_shown[i] = lv;
+                ui.dirty |= D_ACT0 << i;
+            }
+        }
+        pr = demo_prog_now(&t, &l, &b, &bt);
+        if (pr != demo.prog_shown)
+            ui.dirty |= D_PROG;
+        if (pl.playing != demo.playing_shown) {
+            demo.playing_shown = pl.playing;
+            ui.dirty |= D_FOOTER;
+        }
     }
     status_text(dim, key);               /* the header's status changed (voices, load): redraw it */
     st[0] = 0;
@@ -512,6 +799,30 @@ int app_expect(const char *what, int *got)
         *got = (int)kv_overloads();
     else if (!strcmp(what, "morph_now"))
         *got = kv_morph_now();
+    else if (!strcmp(what, "demo_morph"))
+        *got = demo.morph;
+    else if (!strcmp(what, "playing"))
+        *got = pl.playing;
+    else if (!strcmp(what, "tick"))
+        *got = (int)pl.tick;
+    else if (!strcmp(what, "loops"))
+        *got = (int)pl.loops;
+    else if (!strcmp(what, "played"))
+        *got = (int)pl.notes_played;
+    else if (!strcmp(what, "bpm"))
+        *got = (int)pl_bpm();
+    else if (!strcmp(what, "loop"))
+        *got = pl.loop;
+    else if (!strcmp(what, "late_min"))  /* the first pass's notes: samples after their exact time */
+        *got = pl.late_min;
+    else if (!strcmp(what, "late_max"))
+        *got = pl.late_max;
+    else if (!strcmp(what, "cost_max"))   /* the most FM notes in one step since the start */
+        *got = (int)ui.npk_all;
+    else if (!strcmp(what, "timing_ok"))  /* every note of the first pass within one engine step of its time */
+        *got = pl.late_min >= 0 && pl.late_max < 32 && pl.late_max >= pl.late_min;
+    else if (!strcmp(what, "keys_notes"))
+        *got = (int)kv_part_notes(0);
     else
         return 0;
     return 1;

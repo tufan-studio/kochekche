@@ -1,0 +1,26 @@
+# Kochekche: the power-on. The splash stays while the demo plays once at 50 % Halk / 50 % Orkestra, then Play.
+#   app/build/host/kochekche_host tests/boot.txt boot    (boot.wav: what the power-on sounds like)
+wav boot.wav
+wait 300
+expect screen 0
+expect playing 1
+expect loop 0
+expect demo_morph 50
+wait 13000
+expect screen 0
+expect playing 1
+wait 600
+expect playing 0
+expect screen 1
+expect loop 1
+expect loops 0
+wait 1500
+wavstop
+shot 2-play-after-boot.png
+tap PLAY
+wait 20
+expect screen 4
+expect playing 1
+expect demo_morph 50
+expect bpm 16000
+expect loop 1

@@ -8,4 +8,5 @@ cd "$(dirname "$0")"
 "$KPY" tools/instruments.py app/gen/instruments.h
 "$KPY" tools/gen_kfont.py app/gen/kfont.h >/dev/null
 "$KPY" tools/gen_ui.py app/gen/kui.h
+"$KPY" tools/midi2song.py --maps songs/*.map.json   # the demo songs (none: NO SONG)
 exec "$KPY" fm1-base/tools/build.py app "$@"

@@ -7,12 +7,14 @@
 #include "plat.h"
 
 #define APP_NAME "KOCHEKCHE"
-#define APP_VERSION_SHOWN "v0.2"
+#define APP_VERSION_SHOWN "v0.3"
 #define APP_SPLASH_RGB RGB(245, 132, 63)
 #define APP_BLOCK 128u                   /* frames per audio block: 2.9 ms at 44.1 kHz (the engine's 4 x 32) */
 #define APP_TOUCH                        /* velocity from the keys (lib/touch.h) */
 #define APP_SPLASH                       /* our own boot screen (UI_SPEC.md 1) */
 #define APP_OVERLOAD                     /* the render ran out of time: shed a voice */
+#define APP_REDRAW                       /* the screen mirror lost a part: draw everything again */
+void app_redraw(void);
 void app_splash(void);
 void app_overload(void);
 

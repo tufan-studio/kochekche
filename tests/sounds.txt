@@ -3,6 +3,10 @@
 # Per melodic instrument N: instN_h.wav (Halk, morph 0), instN_o.wav (Orkestra, 100), instN_sweep.wav (a held
 # C4 while the morph goes 0 -> 100 over 2 s). Phrase: C4 700 ms, E4, G4 400 ms, C5 700 ms (poly: a C major chord).
 # The kit: kit_h0..7.wav, kit_o0..7.wav: each pad alone, 2.7 s.
+wait 300
+tap FX
+wait 3000
+wait 300
 wav inst0_h.wav
 wait 200
 key 7 down 100

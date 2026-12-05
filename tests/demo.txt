@@ -1,0 +1,75 @@
+# Kochekche: the demo player (Phase 2a). Run: app/build/host/kochekche_host tests/demo.txt demo
+#   demo_h.wav     one pass at morph 0 (Halk), from the PLAY press (its notes' timing: expect timing_ok)
+#   demo_o.wav     the second pass at morph 100 (Orkestra)
+#   demo_sweep.wav the third: K4 0 -> 100 -> 0 while it plays
+# and the Demo screen's shots, the tempo nudge, the loop switch and the stop.
+wait 300
+tap FX
+wait 300
+expect playing 0
+expect demo_morph 50
+press PLAY
+wav demo_h.wav
+release PLAY
+turn K4 -100 2
+expect demo_morph 0
+expect screen 4
+wait 20
+expect playing 1
+shot 6-demo.png
+wait 3000
+shot 6-demo-tutti.png
+wait 10600
+wavstop
+expect loops 1
+expect timing_ok 1
+turn K4 100 2
+expect morph 0
+expect demo_morph 100
+wait 50
+shot 6-demo-orkestra.png
+wav demo_o.wav
+wait 13500
+wavstop
+expect loops 2
+wav demo_sweep.wav
+turn K4 -100 60
+wait 300
+turn K4 100 60
+wait 2000
+wavstop
+tap OCT+
+expect bpm 16400
+tap OCT+
+expect bpm 16800
+wait 50
+shot 6-demo-nudge.png
+tap PLAY
+wait 20
+expect playing 0
+expect bpm 16000
+shot 6-demo-stopped.png
+tap EDIT
+expect loop 0
+tap PLAY
+wait 13800
+expect playing 0
+tap EDIT
+expect loop 1
+tap HOME
+expect screen 1
+tap PLAY
+wait 20
+expect screen 4
+expect playing 1
+tap HOME
+wait 500
+expect playing 1
+key 7 down 100
+wait 200
+expect keys_notes 1
+key 7 up
+tap PLAY
+wait 20
+expect playing 0
+expect screen 1
