@@ -1,0 +1,169 @@
+# Kochekche UI spec (Phase 1, Phase 2a, Phase 3)
+
+Visual target for the firmware's screens. The `.dc.html` files in `design/` are the
+source mockups (HTML, viewable in a browser apart from their editor runtime); this
+document is the authoritative spec to implement from.
+
+## Scale
+- Mockups are drawn at **480 x 270 px**, i.e. 2x a placeholder 240 x 135 display.
+- Step 0 of the firmware work finds the real FM-1 display size. Scale every
+  coordinate below proportionally to that size; keep the layout order and hierarchy.
+- All text is ASCII only (see naming rule in the main prompt).
+
+## Look: 80s Turkish public TV
+Dark chocolate brown screens, cream text, and a thin three-colour stripe
+(mustard / orange / brown) like an 80s TV ident. Halk is always orange, Orkestra is
+always mustard. Never use colour alone to carry meaning: names and labels also say it.
+
+## Colour tokens (RGB888, convert to the display's format, e.g. RGB565)
+| Token        | Hex      | Use                                       |
+|--------------|----------|-------------------------------------------|
+| ground       | #2A1A0E  | screen background                         |
+| panel        | #3D2715  | header bar, knob cells, pads, bar track   |
+| line         | #6B4626  | borders, dividers, idle gauge arc         |
+| selected     | #4B301A  | selected list row / hit pad fill          |
+| text         | #F3E3B5  | primary text, selection outline, marker   |
+| dim          | #C9A46A  | labels, hints, secondary text             |
+| halk         | #F5843F  | folk instrument names, Halk end of morph  |
+| orkestra     | #F2B632  | orchestral names, Orkestra end, morph gauge |
+| stripe_brown | #8B4A1F  | bottom band of the 80s stripe             |
+
+Stripe = three 2 px bands (design px) top to bottom: orkestra, halk, stripe_brown.
+
+## Type
+- **Labels / titles**: pixel caps font (mockups use "Silkscreen"). Sizes 11 px
+  (labels) and 34-40 px (instrument title, splash wordmark).
+- **Values / names / hints**: tall bitmap terminal font (mockups use "VT323"),
+  18-30 px.
+- On the device, use bitmap fonts of similar character. Two fonts at most; if
+  flash is tight, one pixel font in 2-3 sizes is fine.
+
+## Shared elements
+- **Stripe**: 6 px tall, full width, top edge of every screen.
+- **Header bar**: 26 px, panel fill, 2 px line border at bottom. Left: label in
+  pixel caps (dim). Right: status in values font (dim, key value in text colour).
+- **Footer hint bar**: 24 px, 2 px line border on top, 3-4 hints spread evenly
+  (dim), e.g. `HOME: BROWSE   EDIT: MORE   OCT -/+`.
+- **Morph bar**: `HALK [track] ORKESTRA nn%`. Track 14 px tall, panel fill, 2 px
+  line border. Fill from left = morph %, gradient halk -> orkestra. Marker: 4 x 20 px
+  text-colour bar at the morph position, overhanging the track by 5 px top and bottom.
+- **Knob gauge**: 270 degree arc, radius 17, stroke 5, starting bottom-left
+  (rotated 135 degrees), idle arc in line colour, value arc in text colour
+  (orkestra colour for the morph knob). Value number centred. Below it the knob id
+  (`K1`, dim, pixel caps) and parameter name (values font).
+- **List row**: 22 px tall: number (dim), Halk name (halk), Orkestra name
+  (orkestra), mode tag (dim). Selected = selected fill + 2 px text-colour outline.
+- **Drum pad**: 108 x 82 px, panel fill, 2 px line border; key name top (dim,
+  pixel caps), Halk name (halk), Orkestra name (orkestra). Hit = selected fill +
+  text-colour border, flash about 80 ms.
+- **Mode badges**: MONO (text colour), POLY (orkestra), DRUM (halk): pixel caps
+  11 px in a 2 px outlined box.
+- **Logo mark**: 8-point star = two 24 px squares, one axis-aligned (halk
+  outline), one rotated 45 degrees (orkestra outline), 6 px text-colour square in
+  the centre.
+
+## Screens
+
+### 1. Splash (boot)
+Centered column: logo mark; `KOCHEKCHE` wordmark (pixel caps, 40 px, text);
+`HALK ----- ORKESTRA` with a 80 x 4 px halk->orkestra gradient between the words;
+`1943 - for Ulvi Cemal Erkin` (dim). Stripe at top. Wide three-band stripe (each
+8 px, 4 px gaps: orkestra, halk, stripe_brown) across the full width about 34 px
+above the bottom edge. `v0.1` small, bottom right (dim). Shown while the demo song plays once at power-on (every lane at 50 % Halk / 50 % Orkestra, no loop, about 13.5 s), then Play; any button or knob ends it and the music. Without a song, about 1.5 s.
+
+### 2. Play (main screen)
+Top to bottom: stripe; header (the makam and its karar, `HICAZ - DUGAH`, then a small
+`DRONE` badge while the drone plays (pixel caps in orkestra, 1 px orkestra border on
+selected fill) | `OCT +0  V 1/1`; a long karar name is cut to leave the status room);
+instrument title row: Halk name in pixel caps 34 px (halk) followed by
+`/ ORKESTRA NAME` (values font 26 px, orkestra); morph bar; row of 4 knob cells
+(equal width, panel fill, 2 px line border): K1 BRIGHT, K2 VIBRATO, K3 ATTACK,
+K4 MORPH; footer hints (`HOME: BROWSE   EDIT: MORE   SEL: MAKAM   OCT -/+`).
+`V 1/1` = active voices / max voices. While a key is held, K1 is perde mode: the
+perde overlay (8.) covers the knob cells.
+
+### 3. Instrument browser (HOME)
+Stripe; header `INSTRUMENTS` | `HALK / ORKESTRA` (each in its colour); 9 list rows:
+01 ZURNA / OBUA+PIKOLO, 02 KAVAL / FLUT, 03 KLARNET / KLARINET,
+04 BAGLAMA / PIZZ. YAYLILAR, 05 KANUN / ARP+CHELESTA, 06 KEMENCHE / KEMAN,
+07 MEY / FAGOT, 08 BORU / TROMPET, 09 KIT / PERKUSYON; footer
+`K1: SCROLL   KEY: AUDITION   HOME: SELECT`.
+
+### 4. Morph overlay
+Pops up while K4 turns; returns to Play about 1 s after the knob stops.
+Stripe; header line `K4 MORPH` | `CROSSFADE: OFF/ON` (whether this pair crossfades
+instead of interpolating); two name boxes side by side (left: HALK label + name,
+halk border; right: ORKESTRA label + name, orkestra border, right-aligned). Box
+brightness follows the morph: Halk box fades from 100% to 40%, Orkestra box from
+40% to 100%. Big percentage (pixel caps 44 px). 20-segment meter, segments lit up
+to the morph value with the halk->orkestra gradient across the segments, unlit =
+selected colour. Caption row: `0 RAW REED   50 BLEND   100 SECTION` (text changes
+per instrument).
+
+### 5. Percussion kit
+Stripe; header `09 KIT` | `MORPH nn% - KEYS C-G`; 4 x 2 pad grid:
+C DAVUL/TIMPANI, C# CHIRPI/BASS DRUM, D DUM/SNARE, D# TEK/RIMSHOT,
+E KA/SNARE GHOST, F DEF/TAMBOURINE, F# ZIL/TRIANGLE, G ZIL OPEN/BELLS.
+Pad flashes on hit. Footer `K1: TUNE   K2: DECAY   K3: SNAP   K4: MORPH`.
+
+### 6. Demo (Phase 2a)
+Opened with PLAY from any screen (it starts playing); HOME returns to Play while the
+song plays on. Stripe; header `DEMO - ULVI` | `160 BPM  4/4` (the tempo in text
+colour, `BPM` and the meter dim; a nudged tempo adds its offset, dim: `184 BPM +8  4/4`;
+no song: `DEMO` | `NO SONG`). Four lane rows (list-row style, no selection): lane
+name (dim), Halk name (halk), Orkestra name (orkestra), and at the right end a small
+activity block (12 px square, 1 px line border, panel fill) that lights in text colour
+when its lane plays a note and fades back to panel in about 150 ms. Morph bar (as on
+Play; K4 here morphs the whole ensemble). Progress: a thin bar across the width (track
+panel with a line border, fill in text colour, the song's position), and under it
+`BAR 03:2` (label in pixel caps, dim; value text colour), `PLAYING` (text) / `STOPPED`
+(dim) centred, `LOOP ON` / `LOOP OFF` (dim) right. Footer
+`PLAY: START/STOP   EDIT: LOOP   OCT: TEMPO   HOME: BACK`. Without a song the rows
+show `NO SONG` (pixel caps, text) and a dim hint.
+
+On the 240 x 240 FM-1 screen: rows of 20 px at y 34, 56, 78, 100; activity blocks at
+x 216; morph bar at y 128; progress bar at y 160 (5 px), its counter row below.
+
+### 7. Makam (Phase 3)
+Opened with SEL (printed on the panel; SCL in Felucca's names) from Play or Demo; SEL
+again or HOME goes back. Stripe; header `MAKAM` | the tuning mode (`MAKAM`, `12-TET`
+or `FOLLOW`, text colour). Left: `WESTERN` and the nine makams as list rows (number dim, name; the
+current one in text colour inside the 2 px selection outline). Right column: `KARAR`
+(pixel caps, dim) over the karar's perde name (values font, halk; `DUGAH`, or
+`CHARGAH -1` between perdes); `STEPS` over the scale strip: a line track with a
+block (5 x 15 px) for each degree from the karar to the eighth, spaced by its commas
+(53 commas across 120 px), the karar and the eighth in halk, a degree with a perde
+edit in orkestra, the rest text colour; the step sizes in commas under the gaps
+(condensed, dim: `8 5 9 9 4 9 9`). Then three label / value lines: `AHENK` `0` or
+`+1 KOMA -1 ST`; `DRONE` `OFF` (dim) or `MEY +5 50%` (orkestra; `+5`: with the
+fifth); `PERDE` `AS AEU` (dim) or `3 EDITED` (orkestra). Footer
+`K1: MAKAM   K2/3: KARAR   FX: DRONE   SEL: BACK`.
+
+Controls: K1 / SELECT / PRESET the makam (it starts on its own karar); K2 the karar
+by commas, K3 by perdes; SEL held + K2 / K3 the ahenk (commas / semitones); K4 the
+drone level; EDIT the tuning mode; FX drone on / off; ENV the fifth; LFO the drone's
+instrument; REC resets the makam's perde edits.
+
+WESTERN (no makam: every key its own note, 12-TET) shows `KEYS` / `AS WRITTEN`,
+thirteen even blocks with `12 EQUAL SEMITONES`, and `PERDE` `12-TET`; its Play header
+reads `WESTERN - C`; the karar and perde mode do nothing there.
+
+On the 240 x 240 FM-1 screen: rows of 18 px from y 32 in the left 98 px; the right
+column from x 100: karar at y 32, strip at y 78, the lines at y 128.
+
+### 8. Perde overlay (Phase 3)
+On Play, while a key is held and K1 turns, over the knob cells (panel fill, 1 px
+line border), until the key is let go or 1.5 s after the last turn: `PERDE` (pixel
+caps, dim); the key's perde name (values font, text: `EVICH`); right, the move in
+commas (pixel caps 16 px, orkestra when moved: `+2`, then `KOMA` dim); a ruler of
+19 ticks for -9 .. +9 (0 tallest in text colour, 4 and 9 taller, the rest short,
+line colour), with a 3 px orkestra marker at the move, and `-9`, `0`, `+9` under it
+(condensed, dim).
+
+## Implementation notes
+- Redraw only changed regions (morph bar, gauges, pads) to keep the audio
+  thread safe; never block audio for drawing.
+- Gradients can be precomputed as small lookup tables.
+- If the screen is monochrome or very small, keep the structure and replace
+  colour coding with the text labels (HALK / ORKESTRA) and inverse video for
+  selection.

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* Kochekche: the screens (UI_SPEC.md), drawn on the FM-1's 240 x 240 RGB565 display.
+/* Kochekche: the screens (docs/UI_SPEC.md), drawn on the FM-1's 240 x 240 RGB565 display.
  *
  * The mockups are 480 x 270; the display is square. Horizontal measures are halved; the vertical ones are spread
  * over the taller screen (about 0.85 to 0.9 of the mockup), keeping the order and hierarchy of every screen.
