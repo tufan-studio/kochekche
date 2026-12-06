@@ -1,0 +1,176 @@
+# Kochekche Phase 6: the rhapsody (the KOCHEKCHE template), the accelerando, the morph lanes.
+#   ./build.sh --host && app/build/host/kochekche_host tests/rhapsody.txt OUT
+# rh_bpm: the sequencer's tempo now (BPM x 100, everything in it); rh_jerk: the tempo's largest change of step
+# between blocks (x 100; 100 = 0.01 BPM, the tempo's own step): a ramp is smooth when it stays there; rh_auto / morph_force: the automated morph 0..1000.
+wait 300
+tap FX
+wait 300
+expect screen 1
+expect drone 0
+expect makam_now 1
+# ---- GLO + SEQ: the Rhapsody screen, the template there from the start
+press GLO
+wait 20
+press SEQ
+wait 20
+release SEQ
+release GLO
+wait 100
+expect screen 11
+shot 1-rhapsody.png
+# ---- the whole template, from A: Semai 70 (4 cycles), a break, B Aksak 110 -> 130 ...
+tap PLAY
+wait 500
+expect rh_playing 1
+expect rh_sec 0
+expect drone 1
+expect rh_bpm 7000
+expect rh_auto 0
+wav rhapsody.wav
+wait 19000
+expect rh_sec 0
+wait 3500
+expect rh_mute 1
+expect rh_breaks 1
+shot 2-break.png
+wait 4500
+expect rh_sec 1
+expect rh_mute 0
+wait 14000
+expect rh_bpm >11500
+expect rh_bpm <13100
+expect rh_auto >100
+expect morph_force >100
+shot 3-section-b.png
+# B's last cycle ramps into C (140)
+wait 11000
+expect rh_sec 2
+expect rh_bpm 14000
+expect rh_jerk <200
+wait 23000
+expect rh_fills 1
+expect rh_sec 3
+wait 12000
+expect rh_bpm >15000
+expect rh_bpm <19100
+shot 4-section-d.png
+wait 14000
+expect rh_sec 4
+expect rh_auto 1000
+expect rh_jerk <200
+wait 20000
+# E over: the cadence's slow cycle, then the end; the makam and drone as before
+wait 6000
+wavstop
+expect rh_playing 0
+expect rh_sections 5
+expect drone 0
+expect makam_now 1
+expect morph_force -1
+# ---- jump, next, loop, K4's override
+tap PLAY
+wait 300
+expect rh_sec 0
+turn SELECT 3
+wait 30
+tap FX
+wait 5500
+expect rh_sec 3
+turn K4 10
+wait 100
+expect rh_override 1
+expect morph_force -1
+wait 2000
+expect rh_override 0
+expect morph_force >500
+tap LFO
+wait 3500
+expect rh_sec 4
+tap ENV
+wait 30
+shot 5-loop.png
+wait 22000
+expect rh_sec 4
+tap ENV
+wait 30
+# GLO + PLAY: the ritardando, then the cadence
+press GLO
+tap PLAY
+release GLO
+wait 300
+expect rh_playing 1
+wait 4000
+expect rh_playing 0
+# ---- a lane: section B on lane 1 (a sine), from B
+turn SELECT -3
+wait 30
+tap EDIT
+wait 50
+expect screen 12
+turn SELECT 11
+wait 30
+turn K1 1
+wait 30
+turn SELECT 3
+wait 30
+turn K1 2
+wait 30
+tap FX
+wait 30
+shot 6-section-edit.png
+tap EDIT
+wait 50
+expect screen 11
+expect rh_lane0 -1
+tap FX
+wait 300
+expect rh_sec 1
+expect rh_lane0 >=0
+expect rh_auto >=0
+wait 2000
+expect rh_auto >0
+# REC: K4 written to the lane on the clock
+tap REC
+wait 200
+turn K4 -20
+wait 1000
+turn K4 15
+wait 1000
+expect rh_rec_pts >50
+tap REC
+wait 50
+tap PLAY
+wait 300
+expect rh_playing 0
+# ---- the accelerando: the sequencer playing, GLO + OCT+ held 2 s, let go: it holds; the stop: 1 again
+press GLO
+press SEQ
+release SEQ
+release GLO
+wait 100
+expect screen 6
+tap PLAY
+wait 500
+expect acc 1000
+press GLO
+press OCT+
+wait 2000
+release OCT+
+release GLO
+wait 50
+expect acc >1200
+wait 1000
+expect acc >1200
+press GLO
+press OCT-
+wait 1000
+release OCT-
+release GLO
+wait 50
+expect acc <1200
+tap PLAY
+wait 300
+expect acc 1000
+tap HOME
+wait 50
+expect screen 1

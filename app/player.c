@@ -31,6 +31,9 @@ static struct {
     uint8_t idn[PL_LANES];
     /* the main loop's requests */
     volatile uint8_t req_start, req_stop, loop;
+    volatile uint8_t orn_on;             /* ornaments on the LEAD lane (off by default) */
+    volatile uint8_t orn_amt;
+    uint32_t orn_rng, lead_off_tick;
     volatile int32_t nudge;              /* BPM x 100, added to the song's tempo */
     volatile uint32_t song;
     /* readouts */
@@ -118,6 +121,15 @@ static void pl_fire(void)                /* the event at pl.rd (its delta read) 
             tp = tn_midi((int32_t)pitch);  /* 12-TET as written; its makam twin for MAKAM mode */
             id = pl.idn[lane]++ & 0x7Fu;
             kv_r_note_on_t(part, id, tp.pitch, tp.dtet, vel);
+            if (lane == 0u && pl.orn_on) {   /* the LEAD's ornaments: a grace on the note, the note after it */
+                uint32_t ctx = pl.next - pl.lead_off_tick > s->ppq / 2u ? OC_START
+                               : dur >= s->ppq ? OC_LONG : dur < s->ppq / 4u ? OC_FAST : OC_NORMAL;
+                uint32_t type = or_pick(s->lane[0].inst, kv_part_morph_now(part), pl.orn_amt, ctx, 0, &pl.orn_rng);
+                kv_orn_t o;
+                if (type != OR_NONE && or_build_midi(type, (int32_t)pitch, &o))
+                    kv_r_orn(part, id, &o);
+                pl.lead_off_tick = pl.next + dur;
+            }
             k = pl.noff++;
             pl.off[k].tick = pl.next + dur;
             pl.off[k].part = (uint8_t)part;
@@ -126,7 +138,7 @@ static void pl_fire(void)                /* the event at pl.rd (its delta read) 
         pl.hits[lane]++;
         pl.notes_played++;
 #ifdef PLAT_HOST
-        if (pl.timing_ok && !pl.loops && !pl.nudge && pl.bpm100 == s->bpm100) {
+        if (pl.timing_ok && !pl.loops && !pl.nudge && pl.bpm100 == s->bpm100 && ck.acc == 1.0f) {
             int32_t late = (int32_t)((int64_t)pl.samples -
                                      (int64_t)(((uint64_t)pl.next * 6000u * PL_FS + s->bpm100 * s->ppq / 2u) /
                                                ((uint64_t)s->bpm100 * s->ppq)));
@@ -205,7 +217,7 @@ static void pl_clock(void)
         pl_read_next();
     }
     bpm = pl.bpm100 + (uint32_t)pl.nudge;
-    bpm = bpm < PL_BPM_MIN ? PL_BPM_MIN : bpm > PL_BPM_MAX ? PL_BPM_MAX : bpm;
+    bpm = ck_tempo(bpm < PL_BPM_MIN ? PL_BPM_MIN : bpm > PL_BPM_MAX ? PL_BPM_MAX : bpm, PL_BPM_MIN, PL_BPM_MAX);
     pl.bpm_shown = bpm;
     if (bpm != pl.step_bpm) {            /* ticks a step: 32 samples x (BPM / 60) x ppq / 44100, Q32 */
         pl.step = ck_step_q32(bpm, pl.s->ppq);

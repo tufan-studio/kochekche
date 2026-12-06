@@ -35,16 +35,41 @@
  *                   pattern); K1 cycles, K2 aksak feel, K3 variation (STEP: length, velocity, glide; CHAIN: K1 loop);
  *                   K4 MORPH on every part
  *   SEQ held + PLAY Davul-Zurna: keys a zurna, the davul the usul; SELECT usul, PRESET tempo, K1 variation, K2 fill,
- *                   K3 feel, K4 morph, FX the mey drone, PLAY the davul, HOME (or SEQ) out */
+ *                   K3 feel, K4 morph, FX the mey drone, PLAY the davul, HOME (or SEQ) out
+ * Phase 5, ornaments (orn.c) and the Erkin harmony (harm.c) (docs/UI_SPEC.md 12, 13):
+ *   FX (Play)       the Ornament screen: K1 the amount, ENV vary / same; ALGO on Play turns the amount too.
+ *                   Sequencer: GLO + K1 the track's amount, GLO + K2 vary / same, STEP focus GLO + K3 the override
+ *   ARP (Play)      the Harmony screen: K1 the mode, K2 voices, K3 rate, ENV style, LFO instrument;
+ *                   GLO + ARP (not on the sequencer) on / off
+ * Phase 6, the Rhapsody (rhap.c) and the accelerando (clock.c) (docs/UI_SPEC.md 14, 15):
+ *   GLO + SEQ       the Rhapsody screen: PLAY, SELECT / K1 section, FX jump, ENV loop, LFO next, REC records K4
+ *                   into a lane (GLO + REC overdub), ARP latch, GLO + LFO the KOCHEKCHE template, SAVE, EDIT the
+ *                   Section screen; GLO + PLAY a cadence, then the stop
+ *   GLO + OCT+/-    held while anything plays: faster / slower; let go it holds; a stop resets it
+ * Phase 7, the reverb (reverb.c) (docs/UI_SPEC.md 16):
+ *   ENV (Play)      the Reverb screen: SELECT / PRESET / ALGO the type, K1 mix, K2 size, K3 tone, LFO the sends;
+ *                   GLO + LFO the CPU readout
+ * SAVE never writes the flash while something plays (an erase silences the sound): it waits for the stop. */
+#include <stddef.h>
 #include "fastmath.h"
 #include "dsp/kvoice.h"
 #include "clock.c"
 #include "tuning.c"
+#include "orn.c"
 #include "player.c"
+static void hm_step(uint32_t gp, uint32_t gs, uint32_t len, int cyc);
 #include "seq.c"
+#include "harm.c"
+#include "rhap.c"
+#include "reverb.c"
+static void harm_setup(void);
+static uint32_t orns_mark_v;   /* (tests) */
 
 /* ------------------------------------------------------------------------------------- settings --- */
-#define SET_MAGIC 0x4B434B31u            /* "KCK1" */
+#define SET_MAGIC1 0x4B434B31u           /* "KCK1": Phases 1..4 (48 bytes) */
+#define SET_MAGIC2 0x4B434B32u           /* "KCK2": Phases 5..6 (the sends not yet) */
+#define SET_MAGIC 0x4B434B33u            /* "KCK3" */
+#define SET_SIZE1 48
 typedef struct {
     uint32_t magic;
     uint8_t inst;                        /* 0..8 */
@@ -52,9 +77,41 @@ typedef struct {
     uint8_t morph[KV_NINST];             /* 0..100 per instrument */
     uint8_t knob[KV_NINST][3];           /* K1..K3 per instrument, 0..100 */
     uint8_t rsv[3];
+    /* KCK2: Phase 5 (ornaments, harmony) and Phase 7 (the reverb) */
+    uint8_t orn, orn_rsv;                /* the ornament amount 0..100 (the keys) */
+    uint8_t harm, harm_voices, harm_style, harm_rate, harm_inst, harm_last;   /* harm_inst 0: AUTO; 1..8 */
+    uint8_t rv_type, rv_mix, rv_size, rv_tone;
+    uint8_t rv_send[4];                  /* KCK3: the sequencer's and the demo's tracks: LEAD SECTION BASS PERC 0..100 */
 } settings_t;
 static settings_t set;
-static uint8_t set_dirty;
+#define SET_SIZE2 60                     /* KCK2's record: up to rv_send (57 bytes), padded to 4 */
+typedef char set_size_check[(SET_SIZE1 == 48 && offsetof(settings_t, orn) == 45 && offsetof(settings_t, rv_send) == 57 &&
+                             sizeof(settings_t) == 64) ? 1 : -1];
+static uint8_t set_dirty, set_save_pending;   /* (SAVE while something plays: at its stop) */
+
+static void settings_sends(void)
+{
+    static const uint8_t SEND[4] = {55, 70, 30, 45};
+    uint32_t i;
+    for (i = 0; i < 4u; i++)
+        set.rv_send[i] = SEND[i];
+}
+
+static void settings_defaults2(void)    /* KCK2's: ornaments off, the harmony off (QUARTAL when turned on) */
+{
+    set.orn = 0;
+    set.harm = 0;
+    set.harm_last = 2;                   /* (HM_QUARTAL) */
+    set.harm_voices = 3;
+    set.harm_style = 0;
+    set.harm_rate = 0;
+    set.harm_inst = 0;
+    set.rv_type = 4;                     /* (AUTO) */
+    set.rv_mix = 25;
+    set.rv_size = 50;
+    set.rv_tone = 50;
+    settings_sends();
+}
 
 static void settings_defaults(void)
 {
@@ -64,13 +121,26 @@ static void settings_defaults(void)
     for (i = 0; i < KV_NINST; i++)
         for (k = 0; k < 3u; k++)
             set.knob[i][k] = i < KV_MELODIC ? kv_info(i)->knob[k] : kv_kit()->knob[k];
+    settings_defaults2();
 }
 
 static void settings_load(void)
 {
     uint32_t i, k, bad = 0;
-    if (plat_store_load(OBJ_SETTINGS, &set, sizeof set) != (int)sizeof set || set.magic != SET_MAGIC)
+    int n = plat_store_load(OBJ_SETTINGS, &set, sizeof set);
+    if (n == SET_SIZE1 && set.magic == SET_MAGIC1) {   /* an earlier version's: its own kept, the new ones' defaults */
+        set.magic = SET_MAGIC;
+        settings_defaults2();
+    } else if ((n == SET_SIZE2 || n == (int)sizeof set) && set.magic == SET_MAGIC2) {
+        set.magic = SET_MAGIC;
+        settings_sends();
+    } else if (n != (int)sizeof set || set.magic != SET_MAGIC) {
         bad = 1;
+    }
+    bad |= set.orn > 100u || set.harm > 4u || set.harm_last > 4u || set.harm_voices < 2u || set.harm_voices > 3u ||
+           set.harm_style > 1u || set.harm_rate > 2u || set.harm_inst > 8u || set.rv_type > 4u || set.rv_mix > 100u ||
+           set.rv_size > 100u || set.rv_tone > 100u || set.rv_send[0] > 100u || set.rv_send[1] > 100u ||
+           set.rv_send[2] > 100u || set.rv_send[3] > 100u;
     for (i = 0; !bad && i < KV_NINST; i++) {
         bad |= set.morph[i] > 100u;
         for (k = 0; k < 3u; k++)
@@ -81,7 +151,8 @@ static void settings_load(void)
 }
 
 /* ------------------------------------------------------------------------------------- UI state --- */
-enum { SCR_SPLASH, SCR_PLAY, SCR_BROWSE, SCR_MORPH, SCR_DEMO, SCR_MAKAM, SCR_SEQ, SCR_USUL, SCR_DZ };
+enum { SCR_SPLASH, SCR_PLAY, SCR_BROWSE, SCR_MORPH, SCR_DEMO, SCR_MAKAM, SCR_SEQ, SCR_USUL, SCR_DZ, SCR_ORN,
+       SCR_HARM, SCR_RHAP, SCR_SECT, SCR_REVERB };
 enum {                                   /* the regions of the screen shown (dirty bits) */
     D_HEADER = 1u << 0, D_TITLE = 1u << 1, D_MORPH = 1u << 2, D_FOOTER = 1u << 3,
     D_KNOB0 = 1u << 4,                   /* .. 1u << 7 */
@@ -113,6 +184,15 @@ static struct {
     uint8_t sel_held, sel_turned;        /* the Makam screen: SEL held (the ahenk), a knob turned meanwhile */
     uint8_t mk_from;                     /* the screen the Makam screen goes back to */
     uint32_t drone_at;                   /* the drone's notes go on then (0: none pending) */
+    /* Phase 5: the keys' ornaments and the harmony */
+    uint32_t key_t[32], last_on, last_off, orn_rng;
+    uint32_t oct_keys;                   /* keys sounding an octave doubling (KANUN's OCTAVE) */
+    int8_t kdeg[32];
+    uint8_t kblack[32];
+    int8_t mel_key;                      /* the key the harmony follows (-1 none) */
+    uint32_t orn_seen, orn_flash_t;
+    uint8_t orn_flash, harm_inst_set;
+    uint32_t harm_seen;
 } ui;
 
 /* the demo screen's own controls (not saved) and what it shows */
@@ -151,14 +231,33 @@ static sq_pat_t sq_clip;
 static struct {                          /* Davul-Zurna's screen */
     int32_t head;
     uint32_t stroke_seen, flash_t, flash_lv, flash_shown, info_seen;
-} dz = {-1, 0, 0, 0, 0, 0};
+    uint8_t harm;                        /* its own harmony mode (off at first) */
+} dz = {-1, 0, 0, 0, 0, 0, 0};
 
-#define DRONE_PART (KV_PARTS - 1u)
+/* the Rhapsody and Section screens (rhap.c) */
+static struct {
+    uint8_t sel;                         /* the section chosen (A..H) */
+    uint8_t field, top;                  /* the Section screen's row, its first row shown */
+    uint8_t make;                        /* LANE MAKE's choice: 0 ramp up, 1 ramp down, 2 sine, 3 clear */
+    uint32_t gen_seen;
+    uint8_t was_playing;
+    uint8_t mk_saved, drone_saved, have_saved;
+    int16_t karar_saved;
+    uint32_t k4_t;                       /* K4 last turned (ms) */
+    uint32_t shown;                      /* the timeline's state shown (a change: redraw) */
+    uint8_t dirty_store, save_pending;
+} rhe;
+
+#define DRONE_PART 6u
+#define HARM_PART 7u
 static const char *const MODE_NAME[TN_NMODE] = {"MAKAM", "12-TET", "FOLLOW"};
 
 static const char *const BTN_WORD[NB] = {"FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "HOME", "SAVE", "ARP", "SEQ",
                                          "PLAY", "REC", "OCT-", "OCT+"};
 
+static void st_draw(const char *tail);
+static uint8_t rv_page;                  /* the Reverb screen: 0 the room, 1 the sends */
+static void rs_value(char *t, uint32_t f);
 #include "ui.c"
 
 /* the header's status text and the colour of its key value, worked out once a frame */
@@ -316,8 +415,18 @@ static void draw_dirty(void)
                 uint32_t n = 0;
                 while (ui.hdr_label[n])
                     n++;
-                while (n > 8u && kw(&PX8, ui.hdr_label) > (tn.drone ? 100 : 140))
+                play_badges();
+                if (kw(&PX8, ui.hdr_label) > 140 - badges_w()) {   /* badges: the makam alone, cut if need be */
+                    n = 0;
+                    ui.hdr_label[0] = 0;
+                    cat(ui.hdr_label, TN_MAKAMS[tn.makam].name);
+                    while (ui.hdr_label[n])
+                        n++;
+                }
+                while (n > 3u && kw(&PX8, ui.hdr_label) > 140 - badges_w())
                     ui.hdr_label[--n] = 0;
+                hdr_badge = 0;
+                hdr_badges[0] = hdr_badges[1] = 0;
             }
             play_header();
         }
@@ -384,6 +493,64 @@ static void draw_dirty(void)
             makam_info();
         if (d & D_FOOTER)
             makam_footer();
+        break;
+    case SCR_REVERB:
+        if (d & D_HEADER)
+            header("REVERB - YANKI", st_makam);
+        for (i = 0; i < RV_N; i++)
+            if (d & (D_ITEM0 << i))
+                rv_row(i);
+        if (d & D_PROG)
+            rv_picture();
+        for (i = 0; i < 4u; i++)
+            if (d & (D_KNOB0 << i))
+                rv_cell(i);
+        if (d & D_FOOTER)
+            rv_footer();
+        break;
+    case SCR_RHAP:
+        if (d & D_HEADER)
+            rh_header();
+        if (d & D_PROG)
+            rh_timeline();
+        if (d & D_ITEM0)
+            rh_info();
+        if (d & D_FOOTER)
+            rh_footer();
+        break;
+    case SCR_SECT:
+        if (d & D_HEADER)
+            rs_header();
+        for (i = 0; i < 9u; i++)
+            if (d & (D_ITEM0 << i))
+                rs_row(i);
+        if (d & D_FOOTER)
+            rs_footer();
+        break;
+    case SCR_ORN:
+        if (d & D_HEADER)
+            header("ORNAMENT - SUSLEME", st_makam);
+        if (d & D_TITLE)
+            play_title();
+        if (d & D_KNOB0)
+            orn_gauge();
+        if (d & (D_ITEM0 | D_ITEM0 << 1 | D_ITEM0 << 2 | D_ACT0))
+            orn_sets();
+        if (d & D_FOOTER)
+            orn_footer();
+        break;
+    case SCR_HARM:
+        if (d & D_HEADER)
+            header("ERKIN HARMONY", st_makam);
+        for (i = 0; i < HM_NMODE; i++)
+            if (d & (D_ITEM0 << i))
+                harm_row(i);
+        if (d & D_KNOB0)
+            harm_info();
+        if (d & D_MORPH)
+            harm_strip();
+        if (d & D_FOOTER)
+            harm_footer();
         break;
     case SCR_SEQ:
         if (d & D_HEADER)
@@ -506,6 +673,7 @@ static void tuning_modes(void)
                           : tn.mode == TN_MAKAM ? KV_TUNE_MAKAM : KV_TUNE_TET);
     if (ui.screen == SCR_DZ)
         kv_part_tuning(0, TN_MAKAM);     /* Davul-Zurna's zurna: the makam's own */
+    kv_part_tuning(HARM_PART, ui.screen == SCR_DZ ? TN_MAKAM : tn.mode);   /* the harmony: as its melody */
 }
 
 static void drone_retune(void)
@@ -537,7 +705,7 @@ static void drone_apply(void)
         ui.drone_at = 0;
         return;
     }
-    kv_part(DRONE_PART, tn.drone_inst % KV_MELODIC, 2, 0, KVP_RAW_PITCH);   /* priority 0: gives way first */
+    kv_part(DRONE_PART, tn.drone_inst % KV_MELODIC, 2, 1, KVP_RAW_PITCH);   /* priority 1: after the harmony */
     for (k = 0; k < 3u; k++)
         kv_part_knob(DRONE_PART, k, kv_info(tn.drone_inst % KV_MELODIC)->knob[k]);
     kv_part_knob(DRONE_PART, 1, 0);      /* no vibrato: a drone holds still */
@@ -571,15 +739,17 @@ static void tuning_changed(void)
                 kv_retune(0, k, tp.pitch, tp.dtet);
             }
     drone_retune();
+    ck_post(CM_RETUNE, 0, 0, 0, 0);      /* the harmony's held chord too */
     ui.dirty |= D_HEADER | D_TITLE | D_MORPH | D_KNOB0 | (ui.perde_on ? D_PERDE : 0u);
 }
 
 static float dc_x, dc_y, gain_now;
+static volatile struct { uint32_t rv, all, blocks, frames; } rv_cost;   /* (GLO + LFO on the Reverb screen) */
 
 void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 {
-    static float buf[APP_BLOCK];
-    uint32_t pkt, i;
+    static float buf[APP_BLOCK], wet[APP_BLOCK], rl[APP_BLOCK], rr[APP_BLOCK];
+    uint32_t pkt, i, t_all = plat_ticks24(), t_rv;
     int port;
     float g = (float)master_q12 / 4096.0f;
     while (plat_midi_in(&pkt, &port)) {  /* MIDI in: notes on the current instrument; the clock (clock.c) */
@@ -589,16 +759,37 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
         else
             kv_midi(st, (pkt >> 16) & 0x7Fu, pkt >> 24);
     }
-    kv_render(buf, n);
+    if (rv.type != RV_OFF) {             /* the sends into wet (kvoice.c), the reverb's return in stereo */
+        kv_render_fx(buf, wet, n);
+    } else {
+        kv_render(buf, n);
+        for (i = 0; i < n; i++)
+            wet[i] = 0.0f;
+    }
     for (i = 0; i < n; i++) {
-        float x = buf[i], y;
+        float x = buf[i];
         dc_y = x - dc_x + 0.9993f * dc_y;          /* DC blocker (~5 Hz): FM feedback can leave an offset */
         dc_x = x;
-        gain_now += (g - gain_now) * 0.004f;       /* MASTER, glided: no step at a block's edge */
-        y = dc_y * gain_now;
-        y = y > 1.5f ? 1.0f : y < -1.5f ? -1.0f : y - (4.0f / 27.0f) * y * y * y;   /* soft clip */
-        lr[2 * i] = lr[2 * i + 1] = (int32_t)(y * 8388000.0f);
+        rl[i] = rr[i] = dc_y;
     }
+    t_rv = plat_ticks24();
+    if (!rv_rested() || rv.type != RV_OFF)
+        rv_process(wet, rl, rr, n);
+    t_rv = plat_ticks24() - t_rv;
+    for (i = 0; i < n; i++) {
+        float yl, yr;
+        gain_now += (g - gain_now) * 0.004f;       /* MASTER, glided: no step at a block's edge */
+        yl = rl[i] * gain_now;
+        yr = rr[i] * gain_now;
+        yl = yl > 1.5f ? 1.0f : yl < -1.5f ? -1.0f : yl - (4.0f / 27.0f) * yl * yl * yl;   /* soft clip */
+        yr = yr > 1.5f ? 1.0f : yr < -1.5f ? -1.0f : yr - (4.0f / 27.0f) * yr * yr * yr;
+        lr[2 * i] = (int32_t)(yl * 8388000.0f);
+        lr[2 * i + 1] = (int32_t)(yr * 8388000.0f);
+    }
+    rv_cost.rv += t_rv;                  /* the cost (24 MHz ticks), summed for the diagnostic */
+    rv_cost.all += plat_ticks24() - t_all;
+    rv_cost.blocks++;
+    rv_cost.frames += n;
 }
 
 void app_overload(void) { kv_overload(); }
@@ -617,9 +808,13 @@ void app_init(void)
     pl_init();
     sq_init();
     sq_load();
+    rh_load();
     sqe.head = -1;
     sqe.len = 1;
     sqe.owner_seen = 0xFFu;
+    ui.mel_key = -1;
+    ui.orn_rng = 0x2545F491u;
+    harm_setup();
     tuning_modes();
     apply_instrument();
     demo_apply();
@@ -871,6 +1066,7 @@ static void instrument_step(int32_t d)
 }
 
 /* ---- the sequencer's screens (seq.c; UI_SPEC.md 9..11) ---- */
+
 #define SEQ_ROWS (D_ITEM0 | D_ITEM0 << 1 | D_ITEM0 << 2 | D_ITEM0 << 3)
 static const int8_t PAD_OF_KEY[12] = {0, 1, 2, 3, 4, 5, 6, 7, -1, -1, -1, -1};
 
@@ -952,12 +1148,14 @@ static void st_seq(void)
 {
     char key[8], dim[16];
     int32_t x;
-    if (plat_ms() < ui.msg_until || (ui.btn >> B_GLO & 1u)) {
+    if (plat_ms() < ui.msg_until || ((ui.btn >> B_GLO & 1u) && !ck.acc_dir)) {
         st_draw(0);
         return;
     }
     seq_status(key, dim);
     x = 232 - kw(&VT16, key) - kw(&VT16, dim);
+    if (sq.playing && (ck.acc_dir || rh.ramp))   /* the tempo moving: its arrow */
+        tempo_arrow(x - 13, 7, (ck.acc_dir ? ck.acc_dir : rh.ramp) > 0 ? 1 : -1, K_ORKESTRA);
     x = kt(x, 6, &VT16, key, K_TEXT);
     kt(x, 6, &VT16, dim, K_DIM);
 }
@@ -1160,6 +1358,33 @@ static void seq_knob(uint32_t k, int32_t e)
     sq_pat_t *p = seq_pat();
     int32_t d = e > 0 ? 1 : -1, fast = e > 1 || e < -1;
     char t[12];
+    if ((ui.btn >> B_GLO & 1u) && k >= EN_K1 && k <= EN_K3) {   /* GLO + K1..K3: the ornaments */
+        if (k == EN_K1) {                /* the track's amount */
+            uint32_t oi = SQ_ORN_IDX(sqe.track);
+            p->orn[oi] = (uint8_t)clamp(p->orn[oi] + (fast ? e * 2 : e), 0, 100);
+            num_text(t, p->orn[oi], 0);
+            app_say("TRACK ORNAMENT", t);
+        } else if (k == EN_K2) {         /* each loop: vary, or the same */
+            p->oflags = (uint8_t)((p->oflags & ~1u) | (d > 0 ? 1u : 0u));
+            app_say("ORNAMENTS", p->oflags & 1u ? "SAME" : "VARY");
+        } else if (sqe.focus == SF_STEP && sqe.track != TR_PERC) {   /* the step's: AUTO NONE FORCE or a type */
+            uint32_t c = sqe.cursor, v, n = 0, ov = 0;
+            for (v = seq_voice_of(sqe.track); v <= (sqe.track == TR_SECTION ? V_SEC2 : seq_voice_of(sqe.track)); v++) {
+                sq_note_t *nt = &p->note[v][c];
+                if (!nt->len)
+                    continue;
+                ov = (uint32_t)clamp((int32_t)SQ_OV(nt) + d, 0, OV_TYPE0 + OV_NTYPE - 1);
+                nt->cb = (uint8_t)((nt->cb & 0x3Fu) | (ov & 3u) << 6);
+                nt->nudge = (uint8_t)((nt->nudge & 127u) | (ov >> 2 & 1u) << 7);
+                n++;
+            }
+            if (n)
+                app_say("STEP ORNAMENT", OV_NAME[ov]);
+        }
+        seq_edited(sqe.view_pat);
+        ui.dirty |= D_TITLE;
+        return;
+    }
     if (k == EN_K4) {                    /* the morph: every part, live */
         int32_t nv = clamp(sqe.morph + (fast ? e * 2 : e), 0, 100);
         sqe.morph = (uint8_t)nv;
@@ -1533,6 +1758,15 @@ static void seq_frame(uint32_t now)
         if (sq.playing)
             sq_stop();
     }
+    if (set_save_pending && !sq.playing && !pl.playing && !sq.req_start && !pl.req_start) {
+        set_save_pending = 0;
+        if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) {
+            set_dirty = 0;
+            app_say("SAVED", "");
+        } else {
+            app_say("SAVE", "FAILED");
+        }
+    }
     if (sqe.save_pending && !sq.playing && !pl.playing) {
         sqe.save_pending = 0;
         sq_dirty |= 1u;
@@ -1595,11 +1829,716 @@ static void seq_frame(uint32_t now)
     }
 }
 
+/* ---- Phase 5: the keys' ornaments, the harmony (orn.c, harm.c) ---- */
+static int32_t screen_morph(void)       /* the K4 of the screen up now, 0..1000 */
+{
+    if (ui.screen == SCR_DEMO)
+        return demo.morph * 10;
+    if (ui.screen == SCR_SEQ || ui.screen == SCR_USUL || ui.screen == SCR_DZ)
+        return sqe.morph * 10;
+    return set.morph[set.inst] * 10;
+}
+
+static uint32_t harm_inst(void) { return set.harm_inst ? set.harm_inst - 1u : 4u; }   /* AUTO: KANUN (its
+                                                      * Orkestra side is ARP + CHELESTA: K4 crossfades it) */
+static void harm_setup(void)             /* the harmony's part: its instrument, priority 0 (gives voices up first) */
+{
+    uint32_t k, inst = harm_inst();
+    kv_part(HARM_PART, inst, 4, 0, KVP_RAW_PITCH);
+    for (k = 0; k < 3u; k++)
+        kv_part_knob(HARM_PART, k, kv_info(inst)->knob[k]);
+    kv_part_knob(HARM_PART, 1, 10);      /* (little vibrato: it accompanies) */
+    kv_part_gain(HARM_PART, 2600);
+    kv_part_tuning(HARM_PART, tn.mode);
+    hm_inst_now = (uint8_t)inst;
+    ui.harm_inst_set = set.harm_inst;
+}
+
+static void harm_frame(void)             /* the harmony's settings and morph, as the screen up wants them */
+{
+    const sq_pat_t *p = seq_pat();
+    int32_t m = sq.playing && !ui.keys ? sqe.morph * 10 : screen_morph();
+    hm.mode = ui.screen == SCR_DZ ? dz.harm : set.harm;
+    if (rh.playing && rh_s.sec[rh.cur_sec].harm != RH_KEEP)   /* the rhapsody's section */
+        hm.mode = rh_s.sec[rh.cur_sec].harm % HM_NMODE;
+    hm.voices = set.harm_voices;
+    hm.style = set.harm_style;
+    hm.rate = set.harm_rate;
+    hm.morph = kv_morph_force >= 0 ? kv_morph_force : m;
+    hm.free_usul = p->usul;
+    hm.free_feel = p->feel;
+    hm.free_bpm = p->bpm;
+    kv_part_morph(HARM_PART, m);
+    if (ui.harm_inst_set != set.harm_inst)
+        harm_setup();
+}
+
+static uint32_t keys_inst(void) { return ui.screen == SCR_DZ ? 0u : set.inst; }
+
+/* a key down (a melodic instrument): its ornament (by where it falls in the phrase), the harmony's melody */
+static void live_key_on(uint32_t k, int32_t semis, uint32_t now)
+{
+    int32_t deg;
+    int black;
+    uint32_t ctx, type;
+    tn_key_degree(semis, &deg, &black);
+    ui.kdeg[k] = (int8_t)deg;
+    ui.kblack[k] = (uint8_t)black;
+    ctx = !(ui.keys & ~(1u << k)) && now - ui.last_off >= 400u ? OC_START : now - ui.last_on < 140u ? OC_FAST
+                                                                                                    : OC_NORMAL;
+    ui.last_on = now;
+    ui.key_t[k] = now;
+    if (set.orn_rsv && ctx == OC_START)  /* SAME: every phrase from the same seed (its notes give the same) */
+        ui.orn_rng = 0x2545F491u;
+    type = or_pick(keys_inst(), kv_morph_now(), set.orn, ctx, 0, &ui.orn_rng);
+    if (type == OR_OCTAVE) {             /* a second note an octave up */
+        tn_pitch_t tp = tn_cell(deg + 7, black, 0);
+        kv_note_on_t(0x40u | k, tp.pitch, tp.dtet, 70);
+        ui.oct_keys |= 1u << k;
+    } else if (type != OR_NONE) {
+        kv_orn_t o;
+        if (or_build(type, deg, black, 0, 0, &o))
+            kv_orn(0, k, &o);
+    }
+    ui.mel_key = (int8_t)k;
+    ck_post(CM_MEL_ON, (uint32_t)black, 0, 0, deg);
+}
+
+/* a key up: an end ornament (a fall) on a long note at a phrase's end; the harmony follows the key still held */
+static void live_key_off(uint32_t k, uint32_t keys_now, uint32_t now)
+{
+    uint32_t held = now - ui.key_t[k], type, j;
+    if (!keys_now || kv_info(keys_inst())->mode == KMODE_POLY) {
+        type = or_pick(keys_inst(), kv_morph_now(), set.orn, !keys_now && held >= 350u ? OC_END_PHRASE : OC_END, 0,
+                       &ui.orn_rng);
+        if (type != OR_NONE) {
+            kv_orn_t o;
+            if (or_build(type, ui.kdeg[k], ui.kblack[k], 0, 0, &o))
+                kv_orn(0, k, &o);
+        }
+    }
+    if (ui.oct_keys >> k & 1u) {
+        kv_note_off(0x40u | k);
+        ui.oct_keys &= ~(1u << k);
+    }
+    if (!keys_now) {
+        ui.last_off = now;
+        ui.mel_key = -1;
+        ck_post(CM_MEL_OFF, 0, 0, 0, 0);
+    } else if (ui.mel_key == (int8_t)k) {   /* the melody back to the key held last */
+        uint32_t best = 0;
+        for (j = 0; j < NKEYS; j++)
+            if ((keys_now >> j & 1u) && ui.key_t[j] >= best) {
+                best = ui.key_t[j];
+                ui.mel_key = (int8_t)j;
+            }
+        ck_post(CM_MEL_ON, ui.kblack[ui.mel_key], 0, 0, ui.kdeg[ui.mel_key]);
+    }
+}
+
+/* a kit pad by hand: its ornament (a flam: the grace now, the stroke 15 ms on; a roll: three soft hits after) */
+static void live_pad(uint32_t pad, uint32_t vel)
+{
+    uint32_t type = or_pick(KV_KIT, kv_morph_now(), set.orn, vel >= 100u ? OC_LONG : OC_NORMAL, 0, &ui.orn_rng);
+    if (type == OR_FLAM) {
+        kv_pad(pad, vel * 2u / 5u);
+        ck_post(CM_HIT, 0, pad, vel, (int32_t)(CK_FS * 15u / 1000u));
+    } else {
+        kv_pad(pad, vel);
+        if (type == OR_ROLL) {
+            uint32_t k;
+            for (k = 1; k <= 3u; k++)
+                ck_post(CM_HIT, 0, pad, vel * (5u - k) / 10u, (int32_t)(CK_FS * 45u * k / 1000u));
+        }
+    }
+}
+
+/* K4 on the Ornament and Harmony screens: the keys' morph, no overlay */
+static void morph_k4(int32_t e)
+{
+    int32_t nv = clamp(set.morph[set.inst] + (e > 1 || e < -1 ? e * 2 : e), 0, 100);
+    char t[8];
+    if (nv == set.morph[set.inst])
+        return;
+    set.morph[set.inst] = (uint8_t)nv;
+    set_dirty = 1;
+    kv_set_morph(nv * 10);
+    num_text(t, nv, 0);
+    app_say("MORPH", t);
+    ui.dirty |= D_ITEM0 | D_TITLE;
+}
+
+static void harm_mode_set(uint32_t m)    /* (remembers the last mode not OFF: GLO + ARP comes back to it) */
+{
+    set.harm = (uint8_t)m;
+    if (m)
+        set.harm_last = (uint8_t)m;
+    set_dirty = 1;
+}
+
+/* ---- the Ornament screen (FX on Play) ---- */
+static void orn_button(uint32_t b)
+{
+    if (b == B_FX || b == B_HOME) {
+        enter(SCR_PLAY);
+    } else if (b == B_ENV) {
+        set.orn_rsv ^= 1u;               /* the keys: VARY / SAME (a fixed seed on every phrase) */
+        set_dirty = 1;
+        ui.dirty |= D_ITEM0 << 2;
+    }
+}
+
+static void orn_knob(uint32_t k, int32_t e)
+{
+    if (k == EN_K1 || k == EN_SELECT || k == EN_ALGO) {
+        int32_t nv = clamp(set.orn + (e > 1 || e < -1 ? e * 2 : e), 0, 100);
+        if (nv != set.orn) {
+            set.orn = (uint8_t)nv;
+            set_dirty = 1;
+            ui.dirty |= D_KNOB0 | D_HEADER | D_ITEM0;
+        }
+    } else if (k == EN_K4) {
+        morph_k4(e);
+    }
+}
+
+/* ---- the Harmony screen (ARP on Play) ---- */
+static void harm_button(uint32_t b)
+{
+    switch (b) {
+    case B_ARP:
+    case B_HOME:
+        enter(SCR_PLAY);
+        break;
+    case B_ENV:
+        set.harm_style = (uint8_t)((set.harm_style + 1u) % HS_N);
+        set_dirty = 1;
+        break;
+    case B_LFO:                          /* the instrument: AUTO, then each */
+        set.harm_inst = (uint8_t)((set.harm_inst + 1u) % (KV_MELODIC + 1u));
+        set_dirty = 1;
+        break;
+    default:
+        break;
+    }
+    ui.dirty |= D_KNOB0 | D_HEADER;
+}
+
+static void harm_knob(uint32_t k, int32_t e)
+{
+    int32_t d = e > 0 ? 1 : -1;
+    if (k == EN_K1 || k == EN_SELECT || k == EN_PRESET) {
+        int32_t m = clamp((int32_t)set.harm + d, 0, HM_NMODE - 1);
+        if (m != set.harm) {
+            ui.dirty |= D_ITEM0 << set.harm | D_ITEM0 << m | D_HEADER;
+            harm_mode_set((uint32_t)m);
+        }
+    } else if (k == EN_K2) {
+        set.harm_voices = d > 0 ? 3 : 2;
+        set_dirty = 1;
+    } else if (k == EN_K3) {
+        set.harm_rate = (uint8_t)clamp((int32_t)set.harm_rate + d, 0, HR_N - 1);
+        set_dirty = 1;
+    } else if (k == EN_K4) {
+        morph_k4(e);
+    }
+    ui.dirty |= D_KNOB0;
+}
+
+/* GLO + ARP: the harmony on / off (Play: its last mode; Davul-Zurna: its own, off at first) */
+static void harm_toggle(void)
+{
+    if (ui.screen == SCR_DZ) {
+        dz.harm = dz.harm ? 0 : set.harm_last ? set.harm_last : 2;
+        app_say("HARM", HM_NAME[dz.harm]);
+    } else {
+        harm_mode_set(set.harm ? 0u : set.harm_last ? set.harm_last : 2u);
+        app_say("HARM", HM_NAME[set.harm]);
+    }
+}
+
+/* ---- Phase 6: the rhapsody, the accelerando, the morph lanes (rhap.c; UI_SPEC.md 14..15) ---- */
+
+
+static int32_t rh_k4_now(void)           /* the K4 of the screen up, 0..100 */
+{
+    if (ui.screen == SCR_SEQ || ui.screen == SCR_USUL || ui.screen == SCR_DZ || ui.screen == SCR_RHAP ||
+        ui.screen == SCR_SECT)
+        return sqe.morph;
+    return screen_morph() / 10;
+}
+
+static void rh_open(void)
+{
+    rhe.sel = sq.playing && rh.playing ? rh.cur_sec : rhe.sel;
+    sq_parts_main(seq_pat());
+    seq_apply();
+    enter(SCR_RHAP);
+}
+
+static void rh_play(int with_rit)
+{
+    if (sq.playing || sq.req_start) {
+        if (with_rit && sq.playing) {    /* GLO + PLAY: this cycle slows, then the cadence */
+            if (rh.playing)
+                rh.rit_on = 1;
+            else
+                sq.rit_req = 1;
+            app_say("RITARDANDO", "");
+        } else {
+            sq_stop();
+        }
+    } else if (rh_any()) {
+        rh_want = 1;
+        rh.jump = -1;
+        sq.chain_on = 0;
+        sq_start();
+    } else {
+        app_say("RHAPSODY", "EMPTY");
+    }
+    ui.dirty |= D_FOOTER | D_HEADER | D_PROG;
+}
+
+/* the main loop's follow-up of the rhapsody: a section's makam (the drone and the held keys glide), its drone, its
+ * ornaments and harmony; at the end the makam and the drone as they were */
+static void rh_frame(uint32_t now)
+{
+    if (rh.gen != rhe.gen_seen) {
+        rhe.gen_seen = rh.gen;
+        if (rh.playing) {
+            const rh_sec_t *c = &rh_s.sec[rh.cur_sec];
+            if (!rhe.have_saved) {
+                rhe.have_saved = 1;
+                rhe.mk_saved = tn.makam;
+                rhe.karar_saved = tn.karar;
+                rhe.drone_saved = tn.drone;
+            }
+            tuning_changed();            /* (rhap.c wrote the makam at the boundary) */
+            if (!!(c->flags & RF_DRONE) != !!tn.drone) {
+                tn.drone = (c->flags & RF_DRONE) ? 1u : rhe.drone_saved;
+                drone_apply();
+            }
+            sq.orn_force = c->orn == RH_KEEP ? -1 : (int16_t)c->orn;
+            if (ui.screen == SCR_RHAP)
+                rhe.sel = rh.cur_sec;
+        } else {
+            sq.orn_force = -1;
+            if (rhe.have_saved) {        /* the rhapsody over: the makam and drone as before it */
+                rhe.have_saved = 0;
+                tn.makam = rhe.mk_saved;
+                tn.karar = rhe.karar_saved;
+                tuning_changed();
+                if (tn.drone != rhe.drone_saved) {
+                    tn.drone = rhe.drone_saved;
+                    drone_apply();
+                }
+            }
+        }
+        ui.dirty |= D_ALL & ~D_FOOTER;
+    }
+    /* K4 and the automation: turned, it takes over (LATCH off: given back 1.5 s after it rests) */
+    rh.k4 = (uint8_t)rh_k4_now();
+    rh.k4_moving = now - rhe.k4_t < 300u;
+    if (rh.override && (!sq.playing || (!rh_s.latch && now - rhe.k4_t > 1500u))) {
+        rh.override = 0;
+        ui.dirty |= D_MORPH | D_HEADER;
+    }
+    if (rh.rec_lane && !sq.playing)      /* recording ends with the stop */
+        rh.rec_lane = 0;
+    if (rhe.save_pending && !sq.playing && !sq.req_start) {   /* SAVE asked while it played: now */
+        int rc = rh_save();
+        rhe.save_pending = 0;
+        if (rc == 0)
+            rhe.dirty_store = 0;
+        app_say(rc == 0 ? "SAVED" : "SAVE", rc == 0 ? "RHAPSODY" : "FAILED");
+    }
+    /* the accelerando: GLO + OCT+ held faster, GLO + OCT- held slower; let go: it holds */
+    ck.acc_exp = rh_s.acc_exp;
+    {
+        int8_t dir = 0;
+        if ((ui.btn >> B_GLO & 1u) && ck.owner != CK_NONE) {
+            if (ui.btn >> B_OCTUP & 1u)
+                dir = 1;
+            else if (ui.btn >> B_OCTDN & 1u)
+                dir = -1;
+        }
+        if (dir != ck.acc_dir)
+            ui.dirty |= D_HEADER;
+        ck.acc_dir = dir;
+    }
+    if ((ui.screen == SCR_SEQ || ui.screen == SCR_DZ) && sq.playing && (ck.acc_dir || rh.ramp) &&
+        (now / 250u) != ((now - 20u) / 250u))
+        ui.dirty |= D_HEADER;            /* the tempo moving: shown as it goes */
+    if (ui.screen == SCR_RHAP) {         /* the timeline: the playhead, the section, the tempo */
+        uint32_t h = (rh.frac / 8u) * 7u + rh.cur_sec * 131u + rh.playing * 977u + rh.cur_brk * 3u +
+                     (uint32_t)rh.loop_sec * 5u + (uint32_t)rh.next_req * 11u + (uint32_t)(rh.jump + 1) * 13u +
+                     rh.rec_lane * 17u + rh.override * 19u;
+        if (h != rhe.shown) {
+            rhe.shown = h;
+            ui.dirty |= D_PROG | D_ITEM0;
+        }
+        if (sq.playing && (now / 250u) != ((now - 20u) / 250u))
+            ui.dirty |= D_HEADER;
+    }
+}
+
+static void rh_k4_turned(uint32_t now)   /* K4 moved: the live value takes the morph over the automation */
+{
+    rhe.k4_t = now;
+    if (rh.auto_m >= 0 && !rh.override) {
+        rh.override = 1;
+        ui.dirty |= D_HEADER | D_MORPH;
+    }
+}
+
+
+/* ---- the Rhapsody screen ---- */
+static void rh_button(uint32_t b)
+{
+    int glo = ui.btn >> B_GLO & 1u;
+    switch (b) {
+    case B_HOME:
+        seq_open();
+        break;
+    case B_PLAY:
+        rh_play(glo);
+        break;
+    case B_FX:                           /* jump: to the chosen section (playing: at the cycle's end) */
+        if (!rh_s.sec[rhe.sel].on) {
+            app_say("SECTION", "EMPTY");
+        } else if (sq.playing && rh.playing) {
+            rh.jump = (int8_t)rhe.sel;
+            app_say("JUMP TO", RH_LETTER[rhe.sel]);
+        } else {
+            rh.jump = (int8_t)rhe.sel;
+            rh_want = 1;
+            sq.chain_on = 0;
+            sq_start();
+        }
+        break;
+    case B_ENV:
+        rh.loop_sec = !rh.loop_sec;
+        app_say("LOOP SECTION", rh.loop_sec ? "ON" : "OFF");
+        break;
+    case B_LFO:
+        if (glo) {                       /* the KOCHEKCHE template (the stop first) */
+            if (sq.playing) {
+                app_say("STOP", "FIRST");
+            } else {
+                rh_template();
+                rhe.dirty_store = 1;
+                app_say("TEMPLATE", "KOCHEKCHE");
+                ui.dirty |= D_ALL;
+            }
+        } else if (rh.playing) {
+            rh.next_req = 1;
+            app_say("NEXT", "AT CYCLE END");
+        }
+        break;
+    case B_EDIT:
+        rhe.field = 0;
+        rhe.top = 0;
+        enter(SCR_SECT);
+        break;
+    case B_REC:                          /* the section's lane (none: lane 1, given to it): REC / GLO DUB / stop */
+        if (rh.rec_lane) {
+            rh.rec_lane = 0;
+            rhe.dirty_store = 1;
+            app_say("LANE", "RECORDED");
+        } else {
+            rh_sec_t *c = &rh_s.sec[rhe.sel];
+            if (!c->lane) {
+                c->lane = 1;
+                rhe.dirty_store = 1;
+            }
+            rh.rec_mode = glo ? LS_DUB : LS_REC;
+            rh.rec_lane = c->lane;
+            app_say(glo ? "OVERDUB" : "RECORD", "LANE K4");
+            if (!sq.playing)
+                rh_play(0);
+        }
+        break;
+    case B_ARP:
+        rh_s.latch = !rh_s.latch;
+        rhe.dirty_store = 1;
+        app_say("LATCH", rh_s.latch ? "ON" : "OFF");
+        break;
+    case B_SAVE:
+        if (sq.playing) {
+            rhe.save_pending = 1;        /* (an erase silences the sound: at the stop) */
+            app_say("SAVE", "AT STOP");
+        } else {
+            int rc = rh_save();
+            app_say(rc == 0 ? "SAVED" : "SAVE", rc == 0 ? "RHAPSODY" : "FAILED");
+            rhe.dirty_store = 0;
+        }
+        break;
+    default:
+        break;
+    }
+    ui.dirty |= D_PROG | D_ITEM0 | D_FOOTER;
+}
+
+static void rh_knob(uint32_t k, int32_t e)
+{
+    int32_t d = e > 0 ? 1 : -1;
+    if (k == EN_SELECT || k == EN_K1) {
+        rhe.sel = (uint8_t)clamp(rhe.sel + d, 0, RH_NSEC - 1);
+        ui.dirty |= D_PROG | D_ITEM0;
+    } else if (k == EN_K4) {
+        seq_knob(k, e);
+    }
+}
+
+
+
+static void rs_value(char *t, uint32_t f)
+{
+    const rh_sec_t *c = &rh_s.sec[rhe.sel];
+    const rh_lane_t *l = &rh_s.lane[(c->lane ? c->lane : 1u) - 1u];
+    t[0] = 0;
+    switch (f) {
+    case RS_ON: cat(t, c->on ? "PLAYS" : "OFF"); break;
+    case RS_SRC1: case RS_SRC2: case RS_SRC3: case RS_SRC4: rs_src_text(t, c->src[f - RS_SRC1]); break;
+    case RS_REPS: num_text(t, c->reps, 0); cat(t, c->reps > 1u ? " TIMES" : " TIME"); break;
+    case RS_BPM0: num_text(t, c->bpm0, 0); break;
+    case RS_BPM1: num_text(t, c->bpm1, 0); break;
+    case RS_CURVE: cat(t, c->flags & RF_EXP ? "EXPONENTIAL" : "LINEAR"); break;
+    case RS_M0: num_text(t, c->m0, 0); break;
+    case RS_M1: num_text(t, c->m1, 0); break;
+    case RS_LANE: if (c->lane) { cat(t, "LANE "); num_text(t + 5, c->lane, 0); } else cat(t, "NONE"); break;
+    case RS_LLEN: cat(t, LL_NAME[l->len % LL_N]); break;
+    case RS_LCYC: num_text(t, l->ncyc, 0); break;
+    case RS_LMAKE: cat(t, RS_MAKE[rhe.make % 4u]); cat(t, " (FX)"); break;
+    case RS_MAKAM: cat(t, c->makam == RH_KEEP ? "AS IT IS" : TN_MAKAMS[c->makam % TN_NMAKAM].name); break;
+    case RS_KARAR:
+        if (c->karar == RH_KARAR_KEEP) {
+            cat(t, "AS IT IS");
+        } else {
+            char n[8];
+            num_text(n, c->karar < 0 ? -c->karar : c->karar, 0);
+            cat(t, c->karar < 0 ? "-" : c->karar ? "+" : "");
+            cat(t, n);
+            cat(t, " KOMA");
+        }
+        break;
+    case RS_ORN: if (c->orn == RH_KEEP) cat(t, "PATTERN'S"); else num_text(t, c->orn, 0); break;
+    case RS_HARM: cat(t, c->harm == RH_KEEP ? "AS SET" : HM_NAME[c->harm % HM_NMODE]); break;
+    case RS_DRONE: cat(t, c->flags & RF_DRONE ? "ON" : "AS SET"); break;
+    case RS_REVERB:
+        if (!c->rvs) {
+            cat(t, "AS SET");
+        } else {
+            num_text(t, c->rvs - 1, 0);
+            cat(t, "% SENDS");
+        }
+        break;
+    case RS_TRANS: cat(t, RT_NAME[c->trans % RT_N]); break;
+    case RS_SEQLANE: if (rh_s.seq_lane) { cat(t, "LANE "); num_text(t + 5, rh_s.seq_lane, 0); } else cat(t, "NONE"); break;
+    case RS_ACC: cat(t, rh_s.acc_exp ? "EXPONENTIAL" : "LINEAR"); break;
+    case RS_CAD: cat(t, rh_s.cadence ? "RIT + CADENCE" : "OFF"); break;
+    case RS_LATCH: cat(t, rh_s.latch ? "ON" : "OFF"); break;
+    default: break;
+    }
+}
+
+static uint32_t rs_src_step(uint32_t src, int32_t d)   /* --, P01..P16, then the usuls' presets */
+{
+    int32_t i = !src ? 0 : (src & RH_SRC_USUL) ? (int32_t)(src & 0x7Fu) + 17 : (int32_t)src;
+    i = clamp(i + d, 0, 16 + SQ_NUSUL);
+    return !i ? 0u : i <= 16 ? (uint32_t)i : RH_SRC_USUL | (uint32_t)(i - 17);
+}
+
+static void rs_change(int32_t e)
+{
+    rh_sec_t *c = &rh_s.sec[rhe.sel];
+    rh_lane_t *l = &rh_s.lane[(c->lane ? c->lane : 1u) - 1u];
+    int32_t d = e > 0 ? 1 : -1, fast = e > 1 || e < -1 ? e * 2 : e;
+    switch (rhe.field) {
+    case RS_ON:
+        c->on = d > 0;
+        if (c->on && !c->src[0])
+            c->src[0] = RH_SRC_USUL;     /* (an empty section: AKSAK's preset to start) */
+        break;
+    case RS_SRC1: case RS_SRC2: case RS_SRC3: case RS_SRC4:
+        c->src[rhe.field - RS_SRC1] = (uint8_t)rs_src_step(c->src[rhe.field - RS_SRC1], d);
+        if (rhe.field == RS_SRC1 && !c->src[0])
+            c->src[0] = 1;               /* (the first is never the end) */
+        break;
+    case RS_REPS: c->reps = (uint8_t)clamp(c->reps + d, 1, 16); break;
+    case RS_BPM0: c->bpm0 = (uint16_t)clamp(c->bpm0 + fast, SQ_BPM_MIN, SQ_BPM_MAX); break;
+    case RS_BPM1: c->bpm1 = (uint16_t)clamp(c->bpm1 + fast, SQ_BPM_MIN, SQ_BPM_MAX); break;
+    case RS_CURVE: c->flags = (uint8_t)(d > 0 ? c->flags | RF_EXP : c->flags & ~RF_EXP); break;
+    case RS_M0: c->m0 = (uint8_t)clamp(c->m0 + fast, 0, 100); break;
+    case RS_M1: c->m1 = (uint8_t)clamp(c->m1 + fast, 0, 100); break;
+    case RS_LANE: c->lane = (uint8_t)clamp(c->lane + d, 0, RH_NLANE); break;
+    case RS_LLEN: l->len = (uint8_t)clamp(l->len + d, 0, LL_N - 1); break;
+    case RS_LCYC: l->ncyc = (uint8_t)clamp(l->ncyc + d, 1, RH_LMAXC); break;
+    case RS_LMAKE: rhe.make = (uint8_t)clamp(rhe.make + d, 0, 3); break;
+    case RS_MAKAM: c->makam = (uint8_t)(c->makam == RH_KEEP ? (d > 0 ? 0 : RH_KEEP)
+                                        : c->makam + d < 0 ? RH_KEEP : clamp(c->makam + d, 0, TN_NMAKAM - 1)); break;
+    case RS_KARAR: c->karar = (int8_t)(c->karar == RH_KARAR_KEEP ? (d > 0 ? 0 : RH_KARAR_KEEP)
+                                       : c->karar + d < -TN_KARAR_MAX ? RH_KARAR_KEEP
+                                                                      : clamp(c->karar + d, -TN_KARAR_MAX, TN_KARAR_MAX)); break;
+    case RS_ORN: c->orn = (uint8_t)(c->orn == RH_KEEP ? (d > 0 ? 0 : RH_KEEP)
+                                    : c->orn + fast < 0 ? RH_KEEP : clamp(c->orn + fast, 0, 100)); break;
+    case RS_HARM: c->harm = (uint8_t)(c->harm == RH_KEEP ? (d > 0 ? 0 : RH_KEEP)
+                                      : (int32_t)c->harm + d < 0 ? RH_KEEP : clamp(c->harm + d, 0, HM_NMODE - 1)); break;
+    case RS_DRONE: c->flags = (uint8_t)(d > 0 ? c->flags | RF_DRONE : c->flags & ~RF_DRONE); break;
+    case RS_REVERB: c->rvs = (uint8_t)clamp(c->rvs + fast, 0, 101); break;
+    case RS_TRANS: c->trans = (uint8_t)clamp(c->trans + d, 0, RT_N - 1); break;
+    case RS_SEQLANE: rh_s.seq_lane = (uint8_t)clamp(rh_s.seq_lane + d, 0, RH_NLANE); break;
+    case RS_ACC: rh_s.acc_exp = d > 0; break;
+    case RS_CAD: rh_s.cadence = d > 0; break;
+    case RS_LATCH: rh_s.latch = d > 0; break;
+    default: break;
+    }
+    rhe.dirty_store = 1;
+}
+
+static void rs_button(uint32_t b)
+{
+    if (b == B_EDIT || b == B_HOME) {
+        enter(SCR_RHAP);
+    } else if (b == B_FX && rhe.field == RS_LMAKE) {   /* the lane made (or cleared) */
+        rh_sec_t *c = &rh_s.sec[rhe.sel];
+        uint32_t ln = (c->lane ? c->lane : 1u) - 1u;
+        if (!c->lane)
+            c->lane = 1;
+        if (rhe.make == 3u)
+            rh_lane_clear(ln);
+        else
+            rh_lane_shape(ln, rhe.make, sq_pats[(c->src[0] & RH_SRC_USUL) ? SQ_RH : (c->src[0] - 1u) % SQ_NPAT].cycles);
+        rhe.dirty_store = 1;
+        app_say("LANE", RS_MAKE[rhe.make % 4u]);
+        ui.dirty |= D_ALL & ~D_FOOTER;
+    } else if (b == B_PLAY) {
+        rh_play(ui.btn >> B_GLO & 1u);
+    } else if (b == B_SAVE) {
+        rh_button(B_SAVE);
+    }
+}
+
+static void rs_knob(uint32_t k, int32_t e)
+{
+    int32_t d = e > 0 ? 1 : -1;
+    if (k == EN_SELECT) {
+        uint32_t old = rhe.field;
+        rhe.field = (uint8_t)clamp(rhe.field + d, 0, RS_N - 1);
+        if (rhe.field < rhe.top)
+            rhe.top = rhe.field;
+        if (rhe.field >= rhe.top + 9u)
+            rhe.top = (uint8_t)(rhe.field - 8u);
+        (void)old;
+        ui.dirty |= D_ALL & ~(D_FOOTER | D_HEADER);
+    } else if (k == EN_K1 || k == EN_PRESET) {
+        rs_change(e);
+        ui.dirty |= D_ALL & ~(D_FOOTER | D_HEADER);
+    } else if (k == EN_ALGO) {
+        rhe.sel = (uint8_t)clamp(rhe.sel + d, 0, RH_NSEC - 1);
+        ui.dirty |= D_ALL & ~D_FOOTER;
+    } else if (k == EN_K4) {
+        seq_knob(k, e);
+    }
+}
+
+
+/* ---- Phase 7: the reverb (reverb.c; UI_SPEC.md 16) ---- */
+
+/* the reverb's settings and every part's send, as now (the rhapsody's section scales the tracks') */
+static void rv_frame(void)
+{
+    uint32_t k, sc = 100;
+    rv.type = set.rv_type;
+    rv.mix = set.rv_mix;
+    rv.size = set.rv_size;
+    rv.tone = set.rv_tone;
+    rv.morph = kv_morph_force >= 0 ? kv_morph_force
+               : sq.playing && !ui.keys ? sqe.morph * 10
+                                        : screen_morph();
+    if (rh.playing && rh_s.sec[rh.cur_sec].rvs)
+        sc = rh_s.sec[rh.cur_sec].rvs - 1u;
+    kv_part_send(0, 4096);               /* the keys: all of them */
+    for (k = 0; k < 4u; k++)             /* LEAD SECTION BASS PERC: the sequencer's tracks, the demo's lanes */
+        kv_part_send(k + 1u, (int32_t)(set.rv_send[k] * sc * 4096u / 10000u));
+    kv_part_send(5, 2800);
+    kv_part_send(DRONE_PART, 2600);
+    kv_part_send(HARM_PART, 3300);
+}
+
+static void rv_cpu_say(void)             /* the reverb's share of the CPU, and the whole render's, since the last */
+{
+    char a[24], t[8];
+    float avail = (float)rv_cost.frames * (24.0e6f / 44100.0f);
+    uint32_t p_rv = avail > 0.0f ? (uint32_t)((float)rv_cost.rv * 1000.0f / avail) : 0u;
+    uint32_t p_all = avail > 0.0f ? (uint32_t)((float)rv_cost.all * 1000.0f / avail) : 0u;
+    a[0] = 0;
+    num_text(t, (int32_t)(p_rv / 10u), 0);
+    cat(a, t);
+    cat(a, ".");
+    num_text(t, (int32_t)(p_rv % 10u), 0);
+    cat(a, t);
+    cat(a, "% ALL ");
+    num_text(t, (int32_t)(p_all / 10u), 0);
+    cat(a, t);
+    cat(a, "%");
+    app_say("RV CPU", a);
+    rv_cost.rv = rv_cost.all = rv_cost.blocks = rv_cost.frames = 0;
+}
+
+static void rv_button(uint32_t b)
+{
+    if (b == B_ENV || b == B_HOME) {
+        enter(SCR_PLAY);
+    } else if (b == B_LFO && (ui.btn >> B_GLO & 1u)) {
+        rv_cpu_say();
+    } else if (b == B_LFO) {
+        rv_page ^= 1u;
+        ui.dirty |= D_ALL;
+    }
+}
+
+static void rv_knob(uint32_t k, int32_t e)
+{
+    int32_t d = e > 0 ? 1 : -1, f = e > 1 || e < -1 ? e * 2 : e;
+    uint8_t *v = 0;
+    if (k == EN_SELECT || k == EN_PRESET || k == EN_ALGO) {
+        int32_t t = clamp((int32_t)set.rv_type + d, 0, RV_N - 1);
+        if (t != set.rv_type) {
+            ui.dirty |= D_ITEM0 << set.rv_type | D_ITEM0 << t | D_PROG | D_HEADER | D_KNOB0 << 1 | D_FOOTER;
+            set.rv_type = (uint8_t)t;
+        }
+    } else if (rv_page && k >= EN_K1 && k <= EN_K4) {
+        v = &set.rv_send[k - EN_K1];
+    } else if (k == EN_K1) {
+        v = &set.rv_mix;
+    } else if (k == EN_K2) {
+        v = &set.rv_size;
+    } else if (k == EN_K3) {
+        v = &set.rv_tone;
+    } else if (k == EN_K4) {
+        morph_k4(e);
+        ui.dirty |= D_PROG;
+    }
+    if (v) {
+        *v = (uint8_t)clamp(*v + f, 0, 100);
+        ui.dirty |= D_KNOB0 << (k - EN_K1) | D_PROG;
+    }
+    set_dirty = 1;
+}
+
 static void button(uint32_t b)
 {
-    if (b == B_SEQ) {                    /* acts when let go (held + PLAY: Davul-Zurna) */
+    if (b == B_SEQ) {                    /* acts when let go (held + PLAY: Davul-Zurna; GLO + SEQ: the Rhapsody) */
         sqe.seq_held = 1;
         sqe.seq_used = 0;
+        if (ui.btn >> B_GLO & 1u) {
+            sqe.seq_used = 1;
+            if (ui.screen == SCR_RHAP || ui.screen == SCR_SECT)
+                seq_open();
+            else
+                rh_open();
+        }
         return;
     }
     if (b == B_PLAY && sqe.seq_held) {   /* SEQ + PLAY: Davul-Zurna on / off */
@@ -1608,6 +2547,33 @@ static void button(uint32_t b)
             dz_close();
         else
             dz_open();
+        return;
+    }
+    if ((b == B_OCTUP || b == B_OCTDN) && (ui.btn >> B_GLO & 1u) && ck.owner != CK_NONE)
+        return;                          /* GLO + OCT held: the accelerando (rh_frame) */
+    if (ui.screen == SCR_RHAP && b != B_GLO && b != B_SEL) {
+        rh_button(b);
+        return;
+    }
+    if (ui.screen == SCR_SECT && b != B_GLO && b != B_SEL) {
+        rs_button(b);
+        return;
+    }
+    if (b == B_ARP && (ui.btn >> B_GLO & 1u) && ui.screen != SCR_SEQ && ui.screen != SCR_USUL) {
+        harm_toggle();                   /* GLO + ARP: the harmony on / off */
+        ui.dirty |= D_HEADER | D_KNOB0 | D_ITEM0 | D_ITEM0 << 1 | D_ITEM0 << 2 | D_ITEM0 << 3 | D_ITEM0 << 4;
+        return;
+    }
+    if (ui.screen == SCR_REVERB && b != B_OCTDN && b != B_OCTUP && b != B_GLO && b != B_SAVE && b != B_PLAY) {
+        rv_button(b);
+        return;
+    }
+    if (ui.screen == SCR_ORN && b != B_OCTDN && b != B_OCTUP && b != B_GLO && b != B_SAVE && b != B_PLAY) {
+        orn_button(b);
+        return;
+    }
+    if (ui.screen == SCR_HARM && b != B_OCTDN && b != B_OCTUP && b != B_GLO && b != B_SAVE && b != B_PLAY) {
+        harm_button(b);
         return;
     }
     if (ui.screen == SCR_SEQ && b != B_OCTDN && b != B_OCTUP && b != B_SEL && b != B_GLO) {
@@ -1654,6 +2620,18 @@ static void button(uint32_t b)
         return;
     }
     switch (b) {
+    case B_FX:                           /* Play: the Ornament screen */
+        if (ui.screen == SCR_PLAY || ui.screen == SCR_MORPH)
+            enter(SCR_ORN);
+        break;
+    case B_ARP:                          /* Play: the Harmony screen */
+        if (ui.screen == SCR_PLAY || ui.screen == SCR_MORPH)
+            enter(SCR_HARM);
+        break;
+    case B_ENV:                          /* Play: the Reverb screen */
+        if (ui.screen == SCR_PLAY || ui.screen == SCR_MORPH)
+            enter(SCR_REVERB);
+        break;
     case B_SEL:
         makam_open();
         break;
@@ -1705,8 +2683,11 @@ static void button(uint32_t b)
         set_dirty = 1;
         ui.dirty |= D_HEADER;
         break;
-    case B_SAVE:
-        if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) {
+    case B_SAVE:                         /* (an erase silences the sound for a moment: never while it plays) */
+        if (sq.playing || pl.playing) {
+            set_save_pending = 1;
+            app_say("SAVE", "AT STOP");
+        } else if (plat_store_save(OBJ_SETTINGS, &set, sizeof set) == 0) {
             set_dirty = 0;
             app_say("SAVED", "");
         } else {
@@ -1735,7 +2716,7 @@ static void input(void)
                 static const int8_t PAD_OF[12] = {0, 1, 2, 3, 4, 5, 6, 7, -1, -1, -1, -1};
                 int32_t p = PAD_OF[note % 12];
                 if (p >= 0) {
-                    kv_pad((uint32_t)p, vel);
+                    live_pad((uint32_t)p, vel);
                     ui.pad_flash[p] = now + 80u;
                     ui.dirty |= D_ITEM0 << p;
                 }
@@ -1745,8 +2726,10 @@ static void input(void)
                 ui.key_semis[k] = (int8_t)semis;
                 ui.last_key = (int8_t)k;
                 kv_note_on_t(k, tp.pitch, tp.dtet, vel);
+                live_key_on(k, semis, now);
             }
         } else if (!(keys & bit) && (ui.keys & bit) && (set.inst != KV_KIT || ui.screen == SCR_DZ)) {   /* pads are one-shots */
+            live_key_off(k, keys, now);
             kv_note_off(k);
         }
     }
@@ -1765,6 +2748,8 @@ static void input(void)
         if (!sqe.seq_used && ui.screen != SCR_SPLASH) {
             if (ui.screen == SCR_SEQ || ui.screen == SCR_USUL)
                 seq_close();
+            else if (ui.screen == SCR_RHAP || ui.screen == SCR_SECT)
+                seq_open();
             else if (ui.screen == SCR_DZ)
                 dz_close();
             else
@@ -1793,6 +2778,16 @@ static void input(void)
             splash_end();
             continue;
         }
+        if (k == EN_K4)
+            rh_k4_turned(now);
+        if (ui.screen == SCR_RHAP) {
+            rh_knob(k, e);
+            continue;
+        }
+        if (ui.screen == SCR_SECT) {
+            rs_knob(k, e);
+            continue;
+        }
         if (ui.screen == SCR_SEQ) {
             seq_knob(k, e);
             continue;
@@ -1805,9 +2800,35 @@ static void input(void)
             dz_knob(k, e);
             continue;
         }
+        if (ui.screen == SCR_ORN) {
+            orn_knob(k, e);
+            continue;
+        }
+        if (ui.screen == SCR_REVERB) {
+            rv_knob(k, e);
+            continue;
+        }
+        if (ui.screen == SCR_HARM) {
+            harm_knob(k, e);
+            continue;
+        }
         if (ui.screen == SCR_DEMO) {
             if (k >= EN_K1 && k <= EN_K4)
                 demo_knob(k - EN_K1, e);
+            else if (k == EN_ALGO) {     /* the LEAD's ornaments on / off */
+                pl.orn_on = e > 0;
+                pl.orn_amt = set.orn ? set.orn : 40u;
+                app_say("LEAD ORNAMENTS", pl.orn_on ? "ON" : "OFF");
+            }
+            continue;
+        }
+        if ((ui.screen == SCR_PLAY || ui.screen == SCR_MORPH) && k == EN_ALGO) {   /* the ornament amount */
+            int32_t nv = clamp(set.orn + (e > 1 || e < -1 ? e * 2 : e), 0, 100);
+            char t[8];
+            set.orn = (uint8_t)nv;
+            set_dirty = 1;
+            num_text(t, nv, 0);
+            app_say("ORNAMENT", t);
             continue;
         }
         if (ui.screen == SCR_MAKAM) {
@@ -1849,7 +2870,7 @@ static void input(void)
             lit |= 1u << B_OCTDN;
         if (set.octave > 0)
             lit |= 1u << B_OCTUP;
-        if (set_dirty)
+        if (set_dirty || ((ui.screen == SCR_RHAP || ui.screen == SCR_SECT) && rhe.dirty_store))
             lit |= 1u << B_SAVE;
         if (pl.playing || sq.playing)
             lit |= 1u << B_PLAY;
@@ -1927,6 +2948,25 @@ void app_frame(void)
         return;
     }
     seq_frame(now);
+    rh_frame(now);
+    harm_frame();
+    rv_frame();
+    if (ui.screen == SCR_ORN && or_count != ui.orn_seen) {   /* an ornament played: its name lights */
+        ui.orn_seen = or_count;
+        ui.orn_flash = 1;
+        ui.orn_flash_t = now;
+        ui.dirty |= D_ACT0;
+    } else if (ui.orn_flash && now - ui.orn_flash_t >= 250u) {
+        ui.orn_flash = 0;
+        ui.dirty |= D_ACT0;
+    }
+    if (ui.screen == SCR_HARM) {         /* the live strip: when the chord or the melody moves */
+        uint32_t h = hm.changes * 131u + (uint32_t)hm.show_mel * 7u + hm.show_mel_on * 3u + hm.show_n + hm.colour_kept;
+        if (h != ui.harm_seen) {
+            ui.harm_seen = h;
+            ui.dirty |= D_MORPH;
+        }
+    }
     if (ui.screen == SCR_MORPH && !ui.pinned && now >= ui.ovl_until)
         enter(SCR_PLAY);
     if (ui.perde_on && (now >= ui.perde_until || ui.screen != SCR_PLAY))
@@ -2030,6 +3070,10 @@ int app_expect(const char *what, int *got)
         *got = (int)pl_bpm();
     else if (!strcmp(what, "loop"))
         *got = pl.loop;
+    else if (!strcmp(what, "save_pending"))   /* the settings' SAVE waiting for the stop */
+        *got = set_save_pending;
+    else if (!strcmp(what, "set_dirty"))
+        *got = set_dirty;
     else if (!strcmp(what, "late_min"))  /* the first pass's notes: samples after their exact time */
         *got = pl.late_min;
     else if (!strcmp(what, "late_max"))
@@ -2137,6 +3181,106 @@ int app_expect(const char *what, int *got)
         *got = sq_pats[SQ_DZ].bpm;
     else if (!strcmp(what, "fill"))
         *got = sq.fill_now;
+    else if (!strcmp(what, "orns"))       /* ornament scripts started on notes (the voice layer) */
+        *got = (int)kv_orns();
+    else if (!strcmp(what, "rv_cost")) {  /* the reverb's time over the whole render's, x 1000, since the last ask */
+        *got = rv_cost.all ? (int)((float)rv_cost.rv * 1000.0f / (float)rv_cost.all) : 0;
+        rv_cost.rv = rv_cost.all = rv_cost.blocks = rv_cost.frames = 0;
+    } else if (!strcmp(what, "rv_type"))
+        *got = set.rv_type;
+    else if (!strcmp(what, "rv_run"))     /* reverb blocks processed / rested */
+        *got = (int)rv.blocks_run;
+    else if (!strcmp(what, "rv_idle"))
+        *got = (int)rv.blocks_idle;
+    else if (!strcmp(what, "rv_peak"))    /* the return's peak in the last block x 1e6 */
+        *got = (int)(rv.peak * 1e6f);
+    else if (!strcmp(what, "rv_rt"))      /* the decay time now (ms, glided) */
+        *got = (int)(rv.p.rt60 * 1000.0f);
+    else if (!strcmp(what, "rv_e1"))      /* the first slapback's level x 1000 */
+        *got = (int)(rv.p.e1 * 1000.0f);
+    else if (!strcmp(what, "rh_playing"))
+        *got = rh.playing;
+    else if (!strcmp(what, "rh_sec"))     /* the section playing, 0 = A */
+        *got = rh.cur_sec;
+    else if (!strcmp(what, "rh_valid"))  /* what is in the rhapsody's store now would load back (rh_ok) */
+        *got = rh_ok();
+    else if (!strcmp(what, "rh_sections"))
+        *got = (int)rh.sections;
+    else if (!strcmp(what, "rh_breaks"))
+        *got = (int)rh.breaks;
+    else if (!strcmp(what, "rh_fills"))
+        *got = (int)rh.fills;
+    else if (!strcmp(what, "rh_bpm"))     /* the tempo now, BPM x 100 (the sequencer's: all in) */
+        *got = (int)sq.step_bpm;
+    else if (!strcmp(what, "rh_jerk"))    /* the tempo's largest change of step (BPM x 100 a block): smoothness */
+        *got = (int)(rh.jerk_max * 100.0f);
+    else if (!strcmp(what, "rh_auto"))    /* the automated morph 0..1000 (-1 none) */
+        *got = rh.auto_m;
+    else if (!strcmp(what, "morph_force"))
+        *got = kv_morph_force;
+    else if (!strcmp(what, "rh_override"))
+        *got = rh.override;
+    else if (!strcmp(what, "rh_rec_pts"))
+        *got = (int)rh.rec_pts;
+    else if (!strncmp(what, "rh_lane", 7)) /* rh_laneN: lane N's value now */
+        *got = rh.lane_val[atoi(what + 7) % RH_NLANE];
+    else if (!strcmp(what, "rh_mute"))
+        *got = rh.cur_brk;
+    else if (!strcmp(what, "acc"))        /* the accelerando x 1000 */
+        *got = (int)(ck.acc * 1000.0f);
+    else if (!strcmp(what, "makam_now"))
+        *got = tn.makam;
+    else if (!strcmp(what, "drone"))
+        *got = tn.drone;
+    else if (!strcmp(what, "sq_strokes"))
+        *got = (int)sq.strokes;
+    else if (!strcmp(what, "orns_mark")) {   /* orns_since counts from here */
+        orns_mark_v = kv_orns();
+        *got = 0;
+    } else if (!strcmp(what, "orns_since"))
+        *got = (int)(kv_orns() - orns_mark_v);
+    else if (!strcmp(what, "or_count"))   /* ornaments chosen (any side) */
+        *got = (int)or_count;
+    else if (!strcmp(what, "harm_notes")) /* voices sounding on the harmony's part */
+        *got = (int)kv_part_notes(HARM_PART);
+    else if (!strcmp(what, "hm_n"))
+        *got = hm.show_n;
+    else if (!strncmp(what, "hm_ch", 5))  /* hm_chN: the chord's voice N, a degree from the karar */
+        *got = hm.ch[atoi(what + 5) % HM_MAXV];
+    else if (!strcmp(what, "hm_changes"))
+        *got = (int)hm.changes;
+    else if (!strcmp(what, "hm_kept"))    /* colour notes passed over */
+        *got = (int)hm.colour_kept;
+    else if (!strcmp(what, "hm_mel"))
+        *got = hm.mdeg;
+    else if (!strcmp(what, "hm_ok")) {    /* every harmony note sounds a degree of the makam (its tn_cell pitch, to a
+                                           * cent), all of them under the melody */
+        uint32_t i;
+        int ok = hm.nch > 0;
+        for (i = 0; i < hm.nch && ok; i++) {
+            int32_t want = tn_cell(hm.ch[i], 0, 0).pitch, got_p;
+            if (!hm.sid[i])
+                continue;
+            got_p = kv_sounding_pitch(HARM_PART, hm.sid[i]);
+            if (kv_tune_blend(HARM_PART) == 0)
+                ok = got_p > want - KV_CENT && got_p < want + KV_CENT;
+            ok = ok && (hm.ch[i] < hm.mdeg || hm.mode == HM_DRONE5 || (hm.mode == HM_AUTO && hm.ch[i] <= hm.mdeg));
+        }
+        *got = ok;
+    } else if (!strcmp(what, "hm_struct")) {   /* the chord has the karar or the guchlu in it */
+        uint32_t i;
+        int ok = 0;
+        for (i = 0; i < hm.nch; i++)
+            ok |= hm_struct(hm.ch[i]);
+        *got = ok;
+    } else if (!strcmp(what, "hm_steps"))
+        *got = (int)hm.steps;
+    else if (!strcmp(what, "hm_notes"))
+        *got = (int)hm.notes;
+    else if (!strcmp(what, "set_orn"))
+        *got = set.orn;
+    else if (!strcmp(what, "set_harm"))
+        *got = set.harm;
     else if (!strcmp(what, "part0_inst"))  /* (Davul-Zurna: the keys' zurna) */
         *got = (int)kv_part_notes(0);
     else

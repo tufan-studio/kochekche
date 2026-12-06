@@ -112,6 +112,16 @@ _saba["b"][0 - LO] = 13
 _saba["b"][7 - LO] = 61
 _saba["flag"][7 - LO] = 0
 
+# Phase 5 (the harmony): each makam's guchlu (the dominant, its second resting note) as a degree from the karar, and
+# its colour degrees (melody notes the harmony passes over: the koma-flat Segah and Evich). Guchlus: TDV Islam
+# Ansiklopedisi and the usual theory books (Rast, Ussak, Hicaz, Kurdi, Karcigar, Nihavend, Segah: Neva; Huseyni:
+# Huseyni; Saba: Chargah). WESTERN: G, the 5th.
+GUCHLU = {"WESTERN": 4, "RAST": 4, "USSAK": 3, "HUSEYNI": 4, "HICAZ": 3, "KURDI": 3, "NIHAVEND": 4, "KARCIGAR": 3,
+          "SABA": 2, "SEGAH": 2}
+GUCHLU_PERDE = {"RAST": "NEVA", "USSAK": "NEVA", "HUSEYNI": "HUSEYNI", "HICAZ": "NEVA", "KURDI": "NEVA",
+                "NIHAVEND": "NEVA", "KARCIGAR": "NEVA", "SABA": "CHARGAH", "SEGAH": "NEVA"}
+COLOUR = {"RAST": [2, 6], "USSAK": [1], "HUSEYNI": [1, 5], "KARCIGAR": [1], "SABA": [1]}
+
 EXPECT_STEPS = {                              # the brief's, checked against the tables
     "RAST": [9, 8, 5, 9, 9, 8, 5], "USSAK": [8, 5, 9, 9, 4, 9, 9], "HUSEYNI": [8, 5, 9, 9, 8, 5, 9],
     "HICAZ": [5, 12, 5, 9, 8, 5, 9], "KURDI": [4, 9, 9, 9, 4, 9, 9], "NIHAVEND": [9, 4, 9, 9, 4, 9, 9],
@@ -136,6 +146,8 @@ def check():
         if m["western"]:
             continue
         assert steps(m) == EXPECT_STEPS[m["name"]], (m["name"], steps(m))
+        g = m["w"][GUCHLU[m["name"]] - LO]
+        assert perde_name(g) == GUCHLU_PERDE[m["name"]], (m["name"], perde_name(g))
         for d in range(LO, HI):              # rising whites
             assert m["w"][d + 1 - LO] > m["w"][d - LO], (m["name"], d)
         for d in range(LO, HI + 1):
@@ -160,6 +172,8 @@ def emit(path):
            "    uint8_t western;                     /* 1: no makam: keys are their own 12-TET notes */",
            "    int16_t w[TN_N], b[TN_N];            /* degrees TN_LO.. : white, the black above it */",
            "    uint32_t flag;                       /* bit d - TN_LO: that black is the rule's (check by ear) */",
+           "    uint8_t guchlu;                      /* the dominant: a degree from the karar */",
+           "    uint8_t colour;                      /* bit d (0..6): a colour degree (the harmony passes over it) */",
            "} tn_makam_t;", "",
            "typedef struct { int16_t pos; char name[16]; } tn_perde_t;", "",
            "static const tn_makam_t TN_MAKAMS[TN_NMAKAM] = {"]
@@ -167,7 +181,8 @@ def emit(path):
         fl = sum(1 << i for i, f in enumerate(m["flag"]) if f)
         out.append(f"    {{{c_str(m['name'])}, {m['karar']}, {1 if m['periodic'] else 0}, {1 if m['western'] else 0},")
         out.append("     {" + ", ".join(str(x) for x in m["w"]) + "},")
-        out.append("     {" + ", ".join(str(x) for x in m["b"]) + f"}}, 0x{fl:08X}u}},")
+        col = sum(1 << d for d in COLOUR.get(m["name"], []))
+        out.append("     {" + ", ".join(str(x) for x in m["b"]) + f"}}, 0x{fl:08X}u, {GUCHLU[m['name']]}, 0x{col:02X}}},")
     out.append("};")
     out.append("")
     out.append("static const tn_perde_t TN_PERDES[TN_NPERDE] = {")

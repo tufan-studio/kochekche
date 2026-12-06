@@ -193,17 +193,35 @@ static void cat(char *d, const char *s)
 /* the header bar: label (pixel caps, dim) left, then hdr_badge if set (a small outlined tag: DRONE); the status
  * right, drawn by status() into the canvas */
 static const char *hdr_badge;
+static const char *hdr_badges[3];        /* more tags after it (Play: ORN nn, HARM xxx) */
+
+static int32_t badge_w(const char *b) { return kw(&PX8, b) + 7 + 4; }
+static int32_t badges_w(void)             /* the room the header's tags take */
+{
+    int32_t w = hdr_badge ? badge_w(hdr_badge) : 0;
+    uint32_t i;
+    for (i = 0; i < 3u; i++)
+        if (hdr_badges[i])
+            w += badge_w(hdr_badges[i]);
+    return w;
+}
 
 static void header(const char *label, void (*status)(void))
 {
     int32_t x;
+    uint32_t i;
     cv_begin(240, HDR_H, K_PANEL);
     cv_rect(0, HDR_H - 1, 240, 1, K_LINE);
-    x = kt(8, 8, &PX8, label, K_DIM);
-    if (hdr_badge) {
-        int32_t w = kw(&PX8, hdr_badge) + 7;
-        box(x + 5, 4, w, 13, K_SELECTED, K_ORKESTRA, 1);
-        kt(x + 9, 8, &PX8, hdr_badge, K_ORKESTRA);
+    x = kt(8, 8, &PX8, label, K_DIM) + 1;
+    for (i = 0; i < 4u; i++) {
+        const char *b = i ? hdr_badges[i - 1u] : hdr_badge;
+        int32_t w;
+        if (!b)
+            continue;
+        w = kw(&PX8, b) + 7;
+        box(x + 4, 4, w, 13, K_SELECTED, i == 2u ? K_HALK : K_ORKESTRA, 1);
+        kt(x + 8, 8, &PX8, b, i == 2u ? K_HALK : K_ORKESTRA);
+        x += w + 4;
     }
     if (status)
         status();
@@ -264,11 +282,33 @@ void app_splash(void)
 /* ------------------------------------------------------------------------------- the Play screen --- */
 static void st_play(void);
 
+static char hdr_orn[8], hdr_harm[10];
+static void play_badges(void)            /* DRONE, ORN nn, HARM xxx: those on */
+{
+    hdr_badge = tn.drone ? "DRN" : 0;
+    hdr_badges[0] = hdr_badges[1] = hdr_badges[2] = 0;
+    if (set.orn) {
+        hdr_orn[0] = 0;
+        cat(hdr_orn, "ORN ");
+        num_text(hdr_orn + 4, set.orn, 0);
+        hdr_badges[0] = hdr_orn;
+    }
+    if (rh_auto_on())
+        hdr_badges[2] = "AUTO";
+    if (set.harm) {
+        hdr_harm[0] = 0;
+        cat(hdr_harm, "HARM ");
+        cat(hdr_harm, HM_BADGE[set.harm]);
+        hdr_badges[1] = hdr_harm;
+    }
+}
+
 static void play_header(void)
 {
-    hdr_badge = tn.drone ? "DRONE" : 0;
+    play_badges();
     header(ui.hdr_label, st_play);
     hdr_badge = 0;
+    hdr_badges[0] = hdr_badges[1] = hdr_badges[2] = 0;
 }
 
 static void play_title(void)
@@ -303,6 +343,14 @@ static void morph_bar(int32_t y, int32_t m)
     for (i = 0; i < fw; i++)
         cv_rect(x0 + 1 + i, 8, 1, 8, grad((uint32_t)i * 255u / (uint32_t)(fw > 1 ? fw - 1 : 1)));   /* across the fill */
     cv_rect(x0 + 1 + fw - 1, 2, 2, 20, K_TEXT);                  /* the marker, overhanging the track */
+    if (rh.auto_m >= 0) {                /* the automation's value: a ghost marker (hollow), AUTO under it */
+        int32_t gx = x0 + 1 + (w - 2) * (rh.auto_m / 10) / 100 - 1;
+        uint16_t gc = rh.override ? K_LINE : K_ORKESTRA;
+        cv_rect(gx - 2, 0, 6, 2, gc);
+        cv_rect(gx - 2, 0, 2, 24, gc);
+        cv_rect(gx + 2, 0, 2, 24, gc);
+        cv_rect(gx - 2, 22, 6, 2, gc);
+    }
     cv_blit(0, y);
 }
 
@@ -590,6 +638,488 @@ static void perde_box(void)
     kt_c(120, 80, &VTC, "0", K_DIM);
     kt_c(120 + 99, 80, &VTC, "+9", K_DIM);
     cv_blit(0, 100);
+}
+
+
+/* ------------------------------------------------------------------------ the Ornament screen --- */
+/* UI_SPEC.md 12: stripe; header ORNAMENT - SUSLEME | the status; the instrument's title; the amount's gauge with
+ * VARY / SAME; the instrument's two sets (Halk, Orkestra) with the K4 crossfade between them: the one playing
+ * lights; footer hints */
+static void orn_gauge(void)
+{
+    char t[8];
+    cv_begin(240, 60, K_GROUND);
+    box(6, 0, 228, 60, K_PANEL, K_LINE, 1);
+    num_text(t, set.orn, 0);
+    gauge(12, 6, set.orn, set.orn ? K_ORKESTRA : K_DIM, t);
+    kt(66, 8, &PX8, "AMOUNT", K_DIM);
+    kt(66, 22, &VT20, set.orn ? (set.orn < 34 ? "SPARE" : set.orn < 67 ? "ORNATE" : "RICH") : "OFF",
+       set.orn ? K_TEXT : K_DIM);
+    kt_r(226, 8, &PX8, "PHRASE", K_DIM);
+    kt_r(226, 24, &VT16, set.orn_rsv ? "SAME" : "VARY", K_TEXT);
+    kt(66, 44, &VTC, "PHRASE STARTS, ENDS, LONG NOTES", K_DIM);
+    cv_blit(0, 64);
+}
+
+static void orn_set_col(int32_t x, uint32_t side, int32_t m)
+{
+    const uint8_t *l = OR_SET[set.inst][side];
+    uint32_t i;
+    int32_t y = 22;
+    uint16_t c = side ? K_ORKESTRA : K_HALK;
+    kt(x, 4, &PX8, side ? "ORKESTRA" : "HALK", c);
+    for (i = 0; i < 4u && l[i] != OR_NONE; i++, y += 18) {
+        int lit = ui.orn_flash && or_last == l[i] && or_last_side == side;
+        int far = side ? m < 20 : m > 80;  /* (that side does not play there) */
+        if (lit)
+            box(x - 3, y - 3, 102, 17, K_SELECTED, K_TEXT, 1);
+        kt(x, y, &VT16, OR_T[l[i]].name, lit ? K_TEXT : far ? K_LINE : K_DIM);
+    }
+}
+
+static void orn_sets(void)
+{
+    int32_t m = set.morph[set.inst];
+    cv_begin(240, 88, K_GROUND);
+    orn_set_col(12, 0, m);
+    orn_set_col(126, 1, m);
+    cv_rect(116, 6, 1, 76, K_LINE);
+    cv_blit(0, 128);
+}
+
+static void orn_footer(void)
+{
+    static const char *const H[] = {"K1: AMOUNT", "ENV: VARY", "K4: MORPH", "FX: BACK"};
+    footer(H, 4);
+}
+
+/* ------------------------------------------------------------------------- the Harmony screen --- */
+/* UI_SPEC.md 13: stripe; header ERKIN HARMONY | the status; the five modes as list rows on the left; on the right
+ * voices, rate, style, the instrument; under them the live strip: the melody's perde, the chord's perdes under it;
+ * footer hints */
+#define HM_X 104
+static void harm_row(uint32_t i)
+{
+    int sel = i == (ui.screen == SCR_DZ ? dz.harm : set.harm);
+    cv_begin(HM_X - 2, 18, K_GROUND);
+    if (sel)
+        box(4, 0, HM_X - 8, 18, K_SELECTED, K_TEXT, 2);
+    kt(12, 4, &VT16, HM_NAME[i], sel ? (i ? K_TEXT : K_DIM) : K_DIM);
+    cv_blit(0, 32 + i * 19u);
+}
+
+static void harm_kv(int32_t y, const char *k, const char *v, uint16_t c)
+{
+    kt(6, y, &VT16, k, K_DIM);
+    kt_r(130, y, fit(v, 70, 0), v, c);
+}
+
+static void harm_info(void)
+{
+    char t[24];
+    cv_begin(240 - HM_X, 90, K_GROUND);
+    num_text(t, set.harm_voices, 0);
+    harm_kv(4, "VOICES", t, K_TEXT);
+    harm_kv(24, "RATE", HR_NAME[set.harm_rate], K_TEXT);
+    harm_kv(44, "STYLE", HS_NAME[set.harm_style], K_TEXT);
+    t[0] = 0;
+    if (!set.harm_inst)
+        cat(t, "AUTO");
+    else
+        cat(t, kv_info(set.harm_inst - 1u)->halk);
+    harm_kv(64, "INST", t, set.harm_inst ? K_ORKESTRA : K_TEXT);
+    cv_blit(HM_X, 34);
+}
+
+static void harm_perde(char *t, int32_t deg)   /* a degree's perde name; under the named range: KABA (the octave
+                                                 * below), 2 x: KK */
+{
+    int32_t pos = tn_pos(deg, 0) - *tn_edit_of(deg, 0), n = 0;
+    char nm[16];
+    if (tn_western()) {                  /* WESTERN: the note's name and octave */
+        static const char *const NN[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+        int32_t m = ((tn_cell(deg, 0, 0).pitch >> 8) * 12 + (1 << 15)) >> 16;
+        t[0] = 0;
+        cat(t, NN[(m % 12 + 12) % 12]);
+        nm[0] = (char)('0' + (m / 12 - 1 + 10) % 10);
+        nm[1] = 0;
+        cat(t, nm);
+        return;
+    }
+    while (pos < TN_PERDES[0].pos - 5) {
+        pos += 53;
+        n++;
+    }
+    tn_perde_name(pos, nm);
+    t[0] = 0;
+    cat(t, n > 1 ? "KK " : n ? "KABA " : "");
+    cat(t, nm);
+}
+
+static void harm_strip(void)
+{
+    char t[24];
+    uint32_t i, n = hm.show_n;
+    cv_begin(228, 84, K_GROUND);
+    box(0, 0, 228, 84, K_PANEL, K_LINE, 1);
+    kt(8, 6, &PX8, "MELODY", K_DIM);
+    if (hm.show_mel_on || n) {
+        harm_perde(t, hm.show_mel);
+        kt(8, 18, fit(t, 100, 0), t, hm.show_mel_on ? K_TEXT : K_DIM);
+    } else {
+        kt(8, 18, &VT16, "-", K_DIM);
+    }
+    kt(118, 6, &PX8, "CHORD", K_DIM);
+    if (!n)
+        kt(118, 18, &VT16, (ui.screen == SCR_DZ ? dz.harm : set.harm) ? "PLAY A KEY" : "OFF", K_DIM);
+    for (i = 0; i < n && i < 3u; i++) {   /* high to low */
+        int32_t d = hm.show[i];
+        harm_perde(t, d);
+        kt(118, 18 + (int32_t)i * 18, fit(t, 104, 0), t, hm_struct(d) ? K_HALK : K_ORKESTRA);
+    }
+    kt(8, 68, &VTC, "KARAR / GUCHLU", K_HALK);
+    kt(118, 68, &VTC, "OTHER DEGREES", K_ORKESTRA);
+    cv_blit(6, 130);
+}
+
+static void harm_footer(void)
+{
+    static const char *const H[] = {"K1: MODE", "K2: VOICES", "K3: RATE", "ENV/LFO"};
+    footer(H, 4);
+}
+
+
+/* ------------------------------------------------------------------------ the Rhapsody screen --- */
+/* UI_SPEC.md 14: stripe; header RHAPSODY | the tempo, an arrow while it ramps; the timeline: the tempo curve over
+ * the sections' blocks (A..H, width by their cycles, each a Halk -> Orkestra gradient from its morph start to its
+ * end; a lane's block hatched), the playhead; the chosen section's lines; footer hints */
+#define RH_TL_X 8
+#define RH_TL_W 224
+static void tempo_arrow(int32_t x, int32_t y, int dir, uint16_t c)   /* a small filled triangle, 9 px */
+{
+    int32_t i;
+    for (i = 0; i < 5; i++) {
+        int32_t yy = dir > 0 ? y + i * 2 : y + 8 - i * 2;
+        cv_rect(x + 4 - i, yy, 1 + 2 * i, 2, c);
+    }
+}
+
+static void st_rhap(void)
+{
+    char t[16];
+    int32_t x;
+    if (plat_ms() < ui.msg_until || ((ui.btn >> B_GLO & 1u) && !ck.acc_dir)) {
+        st_draw(0);
+        return;
+    }
+    num_text(t, (int32_t)((sq.playing ? sq.step_bpm : rh_s.sec[rhe.sel].bpm0 * 100u) + 50u) / 100, 0);
+    x = 232 - kw(&VT16, " BPM") - kw(&VT16, t);
+    if (sq.playing && (rh.ramp || ck.acc_dir))
+        tempo_arrow(x - 14, 7, (ck.acc_dir ? ck.acc_dir : rh.ramp) > 0 ? 1 : -1, K_ORKESTRA);
+    x = kt(x, 6, &VT16, t, K_TEXT);
+    kt(x, 6, &VT16, " BPM", K_DIM);
+}
+
+static void rh_header(void)
+{
+    hdr_badge = rh_auto_on() ? "AUTO" : 0;
+    hdr_badges[0] = rh.rec_lane ? (rh.rec_mode == LS_DUB ? "DUB" : "REC") : 0;
+    header("RHAPSODY", st_rhap);
+    hdr_badge = hdr_badges[0] = 0;
+}
+
+static uint32_t rh_layout(int32_t *x0, int32_t *w)   /* each used section's block; the count of cycles */
+{
+    uint32_t i, tot = rh_total_cycles();
+    int32_t x = RH_TL_X;
+    for (i = 0; i < RH_NSEC; i++) {
+        x0[i] = x;
+        w[i] = 0;
+        if (!rh_s.sec[i].on || !tot)
+            continue;
+        w[i] = (int32_t)((rh_sec_cycles(&rh_s.sec[i]) + (rh_s.sec[i].trans == RT_BREAK ? 1u : 0u)) * RH_TL_W / tot);
+        if (w[i] < 10)
+            w[i] = 10;
+        x += w[i];
+    }
+    return tot;
+}
+
+static void rh_timeline(void)
+{
+    int32_t x0[RH_NSEC], w[RH_NSEC], i, j, prev_y = -1;
+    uint32_t tot;
+    cv_begin(240, 80, K_GROUND);
+    tot = rh_layout(x0, w);
+    if (!tot) {
+        kt_c(120, 34, &VT16, "NO SECTIONS: GLO + LFO", K_DIM);
+        cv_blit(0, 32);
+        return;
+    }
+    cv_rect(RH_TL_X, 40, RH_TL_W, 1, K_LINE);              /* the tempo's floor (40 BPM) .. 300 at the top */
+    for (i = 0; i < RH_NSEC; i++) {
+        const rh_sec_t *c = &rh_s.sec[i];
+        int sel = (uint32_t)i == rhe.sel;
+        if (!w[i])
+            continue;
+        for (j = 1; j < w[i] - 1; j++) {   /* the block: its morph across it */
+            int32_t m = c->lane ? 50 : c->m0 + (c->m1 - c->m0) * j / (w[i] > 2 ? w[i] - 2 : 1);
+            uint16_t col = grad((uint32_t)m * 255u / 100u);
+            cv_rect(x0[i] + j, 46, 1, 22, c->lane && (j & 2) ? K_PANEL : col);
+        }
+        outline(x0[i], 45, w[i], 24, sel ? 2 : 1, sel ? K_TEXT : K_LINE);
+        kt_c(x0[i] + w[i] / 2, 51, &PX8, RH_LETTER[i], K_GROUND);
+        for (j = 0; j < w[i]; j += 2) {     /* the tempo curve (dots), 40..300 BPM over 4..40 */
+            float f = (float)j / (float)(w[i] > 1 ? w[i] - 1 : 1);
+            int32_t b = (int32_t)rh_sec_bpm100(c, f) / 100, y = 40 - (b - 40) * 36 / 260;
+            cv_rect(x0[i] + j, y, 2, 2, K_TEXT);
+            if (prev_y >= 0 && j == 0 && (prev_y - y > 2 || y - prev_y > 2))
+                cv_rect(x0[i], y < prev_y ? y : prev_y, 1, (y < prev_y ? prev_y - y : y - prev_y) + 1, K_LINE);
+            prev_y = y;
+        }
+    }
+    if (sq.playing && rh.playing && w[rh.cur_sec]) {   /* the playhead */
+        int32_t px = x0[rh.cur_sec] + (int32_t)rh.frac * w[rh.cur_sec] / 1000;
+        if (rh.cur_brk)
+            px = x0[rh.cur_sec] + w[rh.cur_sec] - 2;
+        cv_rect(px, 2, 2, 72, K_ORKESTRA);
+    }
+    {                                    /* the lane recording: a red-orange bar under the blocks */
+        if (rh.rec_lane)
+            cv_rect(RH_TL_X, 72, RH_TL_W, 3, K_HALK);
+    }
+    cv_blit(0, 32);
+}
+
+static void rh_info(void)
+{
+    const rh_sec_t *c = &rh_s.sec[rhe.sel];
+    char a[48], t[16];
+    int32_t y = 4;
+    cv_begin(240, 104, K_GROUND);
+    a[0] = 0;
+    cat(a, RH_LETTER[rhe.sel]);
+    cat(a, "  ");
+    if (!c->on) {
+        cat(a, "EMPTY  (EDIT: MAKE IT)");
+        kt(8, y, &VT16, a, K_DIM);
+        cv_blit(0, 114);
+        return;
+    }
+    rs_src_text(t, c->src[0]);
+    cat(a, t);
+    if (c->src[1])
+        cat(a, " +");
+    cat(a, "  x");
+    num_text(t, c->reps, 0);
+    cat(a, t);
+    cat(a, " = ");
+    num_text(t, (int32_t)rh_sec_cycles(c), 0);
+    cat(a, t);
+    cat(a, " CYC");
+    kt(8, y, fit(a, 224, 0), a, K_TEXT);
+    y += 20;
+    a[0] = 0;
+    cat(a, "TEMPO ");
+    num_text(t, c->bpm0, 0);
+    cat(a, t);
+    if (c->bpm1 != c->bpm0) {
+        cat(a, " > ");
+        num_text(t, c->bpm1, 0);
+        cat(a, t);
+        cat(a, c->flags & RF_EXP ? "  EXP" : "  LIN");
+    }
+    cat(a, "   OUT ");
+    cat(a, RT_NAME[c->trans % RT_N]);
+    kt(8, y, fit(a, 224, 0), a, K_DIM);
+    y += 20;
+    a[0] = 0;
+    if (c->lane) {
+        cat(a, "MORPH LANE ");
+        num_text(t, c->lane, 0);
+        cat(a, t);
+        cat(a, " ");
+        cat(a, LL_NAME[rh_s.lane[c->lane - 1u].len % LL_N]);
+        if (!rh_lane_used(c->lane - 1u))
+            cat(a, " (EMPTY)");
+    } else {
+        cat(a, "MORPH ");
+        num_text(t, c->m0, 0);
+        cat(a, t);
+        if (c->m1 != c->m0) {
+            cat(a, " > ");
+            num_text(t, c->m1, 0);
+            cat(a, t);
+        }
+    }
+    if (c->makam != RH_KEEP) {
+        cat(a, "  ");
+        cat(a, TN_MAKAMS[c->makam % TN_NMAKAM].name);
+    }
+    kt(8, y, fit(a, 224, 0), a, K_DIM);
+    y += 22;
+    a[0] = 0;                            /* where it is */
+    if (sq.playing && rh.playing) {
+        cat(a, rh.cur_brk ? "BREAK " : "PLAYING ");
+        cat(a, RH_LETTER[rh.cur_sec]);
+        cat(a, " ");
+        num_text(t, (int32_t)rh.frac / 10, 0);
+        cat(a, t);
+        cat(a, "%");
+        if (rh.loop_sec)
+            cat(a, "  LOOP");
+        if (rh.next_req)
+            cat(a, "  NEXT");
+        if (rh.jump >= 0) {
+            cat(a, "  > ");
+            cat(a, RH_LETTER[rh.jump % RH_NSEC]);
+        }
+    } else {
+        cat(a, "STOPPED");
+        if (rh.loop_sec)
+            cat(a, "  LOOP");
+    }
+    if (rh_s.latch)
+        cat(a, "  LATCH");
+    if (rh.override)
+        cat(a, "  K4");
+    kt(8, y, fit(a, 224, 0), a, sq.playing ? K_ORKESTRA : K_DIM);
+    cv_blit(0, 114);
+}
+
+static void rh_footer(void)
+{
+    static const char *const H[] = {"PLAY", "SEL: SECTION", "FX: JUMP", "EDIT"};
+    footer(H, 4);
+}
+
+/* -------------------------------------------------------------------------- the Section screen --- */
+/* UI_SPEC.md 15: header SECTION B | the tempo; nine rows of fields (name dim, value text; the chosen row boxed),
+ * the global ones after a rule; footer hints */
+static void rs_header(void)
+{
+    char t[16] = "SECTION ";
+    cat(t, RH_LETTER[rhe.sel]);
+    header(t, st_rhap);
+}
+
+static void rs_row(uint32_t i)
+{
+    uint32_t f = rhe.top + i;
+    char v[24];
+    int sel = f == rhe.field;
+    cv_begin(240, 20, K_GROUND);
+    if (f < RS_N) {
+        if (sel)
+            box(4, 0, 232, 20, K_SELECTED, K_TEXT, 2);
+        if (f == RS_SEQLANE)
+            cv_rect(8, 0, 224, 1, K_LINE);  /* (the global settings below) */
+        rs_value(v, f);
+        kt(12, 5, &VT16, RS_NAME[f], K_DIM);
+        kt_r(228, 5, fit(v, 110, 0), v, sel ? K_TEXT : f >= RS_SEQLANE ? K_ORKESTRA : K_TEXT);
+    }
+    cv_blit(0, 32 + i * 20u);
+}
+
+static void rs_footer(void)
+{
+    static const char *const H[] = {"SEL: FIELD", "K1: VALUE", "ALGO: SECTION", "EDIT: BACK"};
+    footer(H, 4);
+}
+
+
+/* -------------------------------------------------------------------------- the Reverb screen --- */
+/* UI_SPEC.md 16: stripe; header REVERB - YANKI | the status; the types as list rows on the left; on the right the
+ * room's picture: the dry hit, the pre-delay, the slapbacks as spikes, the decay as a slope to -60 dB at its time;
+ * four gauges: MIX, SIZE (DISTANCE in the open air), TONE, MORPH (LFO: the sends of the four tracks); footer */
+#define RV_X 104
+static void rv_row(uint32_t i)
+{
+    int sel = i == set.rv_type;
+    cv_begin(RV_X - 2, 18, K_GROUND);
+    if (sel)
+        box(4, 0, RV_X - 8, 18, K_SELECTED, K_TEXT, 2);
+    kt(12, 4, &VT16, RV_NAME[i], sel ? K_TEXT : K_DIM);
+    cv_blit(0, 32 + i * 19u);
+}
+
+static void rv_picture(void)
+{
+    const int32_t W = 128, H = 70, x0 = 4, y0 = 6;
+    float sec_px = (float)(W - 8) / 3.0f;  /* 3 s across */
+    rv_par_t t;
+    int32_t x, xp, xe, top;
+    char a[16], n[8];
+    float morph = (float)rv.morph * 0.001f;
+    cv_begin(240 - RV_X, 96, K_GROUND);
+    box(0, 0, 240 - RV_X - 4, 96, K_PANEL, K_LINE, 1);
+    rv_target(&t, set.rv_type == RV_OFF ? RV_AUTO : set.rv_type, set.rv_size * 0.01f, set.rv_tone * 0.01f,
+              morph < 0.0f ? 0.0f : morph > 1.0f ? 1.0f : morph);
+    cv_rect(x0, y0 + H, W - 8, 1, K_LINE);                    /* time, 0..3 s */
+    if (set.rv_type == RV_OFF) {
+        kt_c(x0 + (W - 8) / 2, y0 + 26, &VT16, "DRY", K_DIM);
+        cv_blit(RV_X, 32);
+        return;
+    }
+    cv_rect(x0, y0, 2, H, K_TEXT);                            /* the dry hit */
+    xp = x0 + (int32_t)(t.pre_ms * 0.001f * sec_px);
+    if (t.e1 > 0.01f) {                                       /* the slapbacks */
+        int32_t h1 = (int32_t)(t.e1 * (float)H * 1.6f), h2 = (int32_t)(t.e2 * (float)H * 1.6f);
+        cv_rect(x0 + (int32_t)(t.t1_ms * 0.001f * sec_px), y0 + H - h1, 2, h1, K_HALK);
+        cv_rect(x0 + (int32_t)(t.t2_ms * 0.001f * sec_px), y0 + H - h2, 2, h2, K_HALK);
+    }
+    top = y0 + H - (int32_t)((float)H * 0.75f * (t.level > 1.0f ? 1.0f : t.level));
+    xe = xp + (int32_t)(t.rt60 * sec_px);
+    for (x = xp; x < x0 + W - 8; x++) {                       /* the decay: a slope in dB to -60 at rt60 */
+        int32_t y = xe > xp ? top + (y0 + H - top) * (x - xp) / (xe - xp) : y0 + H;
+        if (y >= y0 + H)
+            break;
+        cv_rect(x, y, 1, y0 + H - y, mix565(K_ORKESTRA, K_PANEL, (uint32_t)((x - xp) * 160 / (W - 8))));
+    }
+    a[0] = 0;
+    cat(a, "RT ");
+    num_text(n, (int32_t)(t.rt60 * 10.0f + 0.5f) / 10, 0);
+    cat(a, n);
+    cat(a, ".");
+    num_text(n, (int32_t)(t.rt60 * 10.0f + 0.5f) % 10, 0);
+    cat(a, n);
+    cat(a, " S");
+    kt(x0 + 2, y0 + H + 6, &VTC, a, K_DIM);
+    if (t.e1 > 0.01f) {
+        a[0] = 0;
+        cat(a, "ECHO ");
+        num_text(n, (int32_t)t.t1_ms, 0);
+        cat(a, n);
+        cat(a, " MS");
+        kt_r(W - 4, y0 + H + 6, &VTC, a, K_HALK);
+    }
+    cv_blit(RV_X, 32);
+}
+
+static void rv_cell(uint32_t k)
+{
+    static const char *const NM[2][4] = {{"MIX", "SIZE", "TONE", "MORPH"}, {"LEAD", "SECTION", "BASS", "PERC"}};
+    char t[8], id[4] = "K1";
+    const char *name = NM[rv_page][k];
+    int32_t v = rv_page ? set.rv_send[k] : k == 0u ? set.rv_mix : k == 1u ? set.rv_size : k == 2u ? set.rv_tone
+                                                                                                  : set.morph[set.inst];
+    if (!rv_page && k == 1u && (set.rv_type == RV_ACIK || set.rv_type == RV_AUTO))
+        name = "DISTANCE";
+    cv_begin(54, 84, K_GROUND);
+    box(0, 0, 54, 84, K_PANEL, K_LINE, 1);
+    num_text(t, v, 0);
+    gauge((54 - KG_SIZE) / 2, 4, v, k == 3u && !rv_page ? K_ORKESTRA : K_TEXT, t);
+    id[1] = (char)('1' + k);
+    kt_c(27, 48, &PX8, id, K_DIM);
+    kt_c(27, 62, fit(name, 50, 0), name, K_TEXT);
+    cv_blit(6 + k * 58u, 132);
+}
+
+static void rv_footer(void)
+{
+    static const char *const H[2][4] = {{"SEL: TYPE", "K1-K3", "LFO: SENDS", "ENV: BACK"},
+                                        {"SEL: TYPE", "K1-K4: SENDS", "LFO: ROOM", "ENV: BACK"}};
+    footer(H[rv_page], 4);
 }
 
 /* --------------------------------------------------------------------------------- the Makam screen --- */
@@ -900,6 +1430,10 @@ static void seq_info(void)
             cat(a, t);
             if (nt->velg >> 7)
                 cat(a, "  GLIDE");
+            if (SQ_OV(nt)) {
+                cat(a, "  ORN ");
+                cat(a, OV_NAME[SQ_OV(nt)]);
+            }
         } else if (!nt && p->custom && p->perc[sqe.cursor][0]) {
             cat(a, "  VEL ");
             num_text(t, p->pvel[sqe.cursor], 0);
@@ -929,6 +1463,10 @@ static void seq_info(void)
         static const char *const TRN[SQ_NTR] = {"PERC", "LEAD", "SECTION", "BASS"};
         cat(a, "TRACK ");
         cat(a, TRN[sqe.track]);
+        cat(a, "  ORN ");
+        num_text(t, p->orn[SQ_ORN_IDX(sqe.track)], 0);
+        cat(a, p->orn[SQ_ORN_IDX(sqe.track)] ? t : "OFF");
+        cat(a, p->oflags & 1u ? " SAME" : "");
         cat(a, sq_g.quant ? "  QUANT ON" : "  QUANT OFF");
         cat(a, sq_g.loop ? "  LOOP" : "  ONCE");
     }

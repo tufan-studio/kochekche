@@ -1,0 +1,50 @@
+# Regression (audit, Phase 7): a chain whose first slot is emptied while it plays used to wrap to pattern 255
+# and corrupt memory (found by fuzzing). It must now end the chain cleanly.
+tap SEL
+tap SEQ
+tap PLAY
+tap FX
+tap FX
+tap EDIT
+tap EDIT
+turn PRESET 1
+tap FX
+tap PLAY
+tap PLAY
+tap FX
+turn K4 20
+turn PRESET -1
+turn K3 -5
+wait 12000
+expect loop >=0
+# Audit: the settings' SAVE never erases flash while something plays (an erase silences the sound): it waits.
+tap HOME
+wait 200
+tap OCT+
+wait 100
+expect set_dirty 1
+tap PLAY
+wait 400
+tap SAVE
+wait 200
+expect save_pending 1
+expect set_dirty 1
+tap PLAY
+wait 600
+expect save_pending 0
+expect set_dirty 0
+tap OCT-
+wait 100
+# Audit: the KOCHEKCHE template, and the defaults, pass the store's load check (a save loads back)
+expect rh_valid 1
+press GLO
+tap SEQ
+release GLO
+wait 200
+press GLO
+tap LFO
+release GLO
+wait 200
+expect rh_valid 1
+tap HOME
+wait 100

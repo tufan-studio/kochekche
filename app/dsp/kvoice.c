@@ -28,7 +28,7 @@
 #define KEYS_PRIO 2u                     /* part 0's priority (kvoice.h: the players' lanes have theirs) */
 
 /* ------------------------------------------------------------------- the queue (main loop -> render) --- */
-enum { EV_ON, EV_OFF, EV_PAD, EV_ALLOFF, EV_PART, EV_PARTOFF, EV_RETUNE };
+enum { EV_ON, EV_OFF, EV_PAD, EV_ALLOFF, EV_PART, EV_PARTOFF, EV_RETUNE, EV_ORN };
 typedef struct { uint8_t type, id, vel, part; int32_t pitch, aux; } kv_ev_t;
 static kv_ev_t evq[NQ];
 static volatile uint32_t evq_w, evq_r;
@@ -64,6 +64,13 @@ typedef struct {
     uint32_t age, t;                     /* allocation order; blocks since the note began */
     uint32_t vph;                        /* vibrato phase (Q32) */
     uint8_t on, id, down, pad, note[2], vel, part;
+    struct {                             /* an ornament's script (kv_orn) and where it is */
+        kv_orn_t o;
+        uint8_t on, si, vib;
+        uint16_t left, len;
+        int32_t cur, curd, to, tod, coef, ov;
+        uint32_t ph;
+    } s;
 } kv_voice_t;
 
 typedef struct {
@@ -75,6 +82,7 @@ typedef struct {
     volatile int32_t knob[3];
     volatile int32_t gain_q12;
     volatile uint8_t tmode;              /* KV_TUNE_* */
+    volatile int32_t send_q12;           /* the reverb send */
     int32_t tw;                          /* the tuning blend now, Q15 (0: as given, 32768: 12-TET) */
     int32_t morph_q15, bright_now;
     int32_t built_attack, built_decay, built_morph;
@@ -96,7 +104,12 @@ static uint32_t gcap = KV_VOICES;        /* the pool's size now (lowered on over
 static uint32_t overloads, cost;
 static volatile uint32_t sounding, cost_peak, part_live[KV_PARTS];
 volatile int32_t kv_morph_mod;
+volatile int32_t kv_morph_force = -1;
 static void (*clock_fn)(void);
+static volatile uint32_t orns;
+#define NORQ 16
+static kv_orn_t orq[NORQ];               /* kv_orn's scripts on their way to the render */
+static uint32_t orq_w;
 
 /* ------------------------------------------------------------------------------- the table's views --- */
 const kinst_t *kv_info(uint32_t i) { return &KINST[i % KV_MELODIC]; }
@@ -115,6 +128,8 @@ uint32_t kv_cost_peak(void)
 }
 int32_t kv_morph_now(void) { return (pt[0].morph_q15 * KV_MORPH_MAX + 16384) >> 15; }
 int32_t kv_tune_blend(uint32_t p) { return p < KV_PARTS ? pt[p].tw : 0; }
+int32_t kv_part_morph_now(uint32_t p) { return p < KV_PARTS ? (pt[p].morph_q15 * KV_MORPH_MAX + 16384) >> 15 : 0; }
+uint32_t kv_orns(void) { return orns; }
 
 static uint32_t inst_voices(uint32_t i) { return i == KV_KIT ? KKIT.voices : KINST[i].voices; }
 static int is_kit(const kv_part_t *P) { return P->inst == KV_KIT; }
@@ -191,6 +206,17 @@ void kv_part_gain(uint32_t part, int32_t q12)
 {
     if (part < KV_PARTS)
         pt[part].gain_q12 = q12;
+}
+void kv_part_send(uint32_t part, int32_t q12)
+{
+    if (part < KV_PARTS)
+        pt[part].send_q12 = q12 < 0 ? 0 : q12 > 4096 ? 4096 : q12;
+}
+void kv_orn(uint32_t part, uint32_t id, const kv_orn_t *o)
+{
+    uint32_t w = orq_w++ % NORQ;
+    orq[w] = *o;
+    post(EV_ORN, part, id, (int32_t)w, 0);
 }
 void kv_select(uint32_t inst) { post(EV_PART, 0, 0, (int32_t)cfg(inst % KV_NINST, 0, KEYS_PRIO, 0), 0); }
 void kv_note_on(uint32_t id, int32_t pitch, uint32_t vel) { post(EV_ON, 0, id, pitch, vel ? vel : 1u); }
@@ -320,6 +346,8 @@ static void voice_start(kv_voice_t *v, uint32_t p, uint32_t id, int32_t pitch, i
     v->age = ++age_next;
     v->t = 0;
     v->vph = 0;
+    v->s.on = 0;
+    v->s.cur = v->s.curd = v->s.to = v->s.tod = v->s.ov = 0;
     v->down = 1;
     v->note[0] = v->note[1] = (uint8_t)note;
     if (KINST[P->inst].crossfade) {
@@ -484,12 +512,36 @@ static void retune(uint32_t p, uint32_t id, int32_t pitch, int32_t dtet)
     }
 }
 
+/* an ornament's script onto the part's sounding note id (a mono part: its voice, if it plays that key) */
+static void orn_start(uint32_t p, uint32_t id, const kv_orn_t *o)
+{
+    uint32_t i;
+    if (p >= KV_PARTS || !pt[p].used || is_kit(&pt[p]) || !o->n)
+        return;
+    for (i = 0; i < KV_VOICES; i++) {
+        kv_voice_t *v = &vc[i];
+        if (!v->on || v->part != p || v->id != id)
+            continue;
+        v->s.o = *o;
+        v->s.on = 1;
+        v->s.si = 0;
+        v->s.left = 0;
+        orns++;
+    }
+}
+void kv_r_orn(uint32_t part, uint32_t id, const kv_orn_t *o) { orn_start(part, id & 0xFFu, o); }
+void kv_r_retune(uint32_t part, uint32_t id, int32_t pitch, int32_t dtet)
+{
+    if (part < KV_PARTS)
+        retune(part, id & 0xFFu, pitch, dtet);
+}
+
 int32_t kv_sounding_pitch(uint32_t p, uint32_t id)
 {
     uint32_t i;
     for (i = 0; p < KV_PARTS && i < KV_VOICES; i++)
         if (vc[i].on && vc[i].part == p && vc[i].id == id && vc[i].down)
-            return vc[i].pitch + mulq15(vc[i].dtet, pt[p].tw) + vc[i].rt;
+            return vc[i].pitch + mulq15(vc[i].dtet, pt[p].tw) + vc[i].rt + vc[i].s.cur + mulq15(vc[i].s.curd, pt[p].tw);
     return 0;
 }
 
@@ -589,6 +641,9 @@ static void handle(const kv_ev_t *e)
         break;
     case EV_RETUNE:
         retune(p, e->id, e->pitch, e->aux);
+        break;
+    case EV_ORN:
+        orn_start(p, e->id, &orq[(uint32_t)e->pitch % NORQ]);
         break;
     case EV_OFF:
         off_note(p, e->id);
@@ -740,6 +795,53 @@ static int32_t vibrato(const kv_part_t *P, kv_voice_t *v)   /* the pitch offset 
     return mulq15(d, sin32(v->vph));
 }
 
+/* the ornament's script, a block on: the next segment when one ends, the slide to its target, a vibrato swell */
+static void orn_step(kv_part_t *P, kv_voice_t *v)
+{
+    if (v->s.on && !v->s.left) {
+        if (v->s.si >= v->s.o.n || v->s.si >= KO_NSEG) {
+            v->s.on = 0;                 /* done: back to the note itself */
+            v->s.to = v->s.tod = 0;
+            v->s.coef = 32768 / 9;
+            v->s.vib = 0;
+        } else {
+            const kv_oseg_t *g = &v->s.o.seg[v->s.si++];
+            uint32_t t = g->tgt < KO_NSLOT ? g->tgt : 0u;
+            v->s.to = t ? v->s.o.m[t] : 0;
+            v->s.tod = t ? v->s.o.d[t] : 0;
+            v->s.coef = g->slew ? 32768 / (g->slew * 4 + 1) : 32768;
+            v->s.left = v->s.len = (uint16_t)(g->dur * 4u ? g->dur * 4u : 1u);
+            v->s.vib = (g->fl & KO_VIB) != 0;
+            if ((g->fl & KO_RETRIG) && v->down) {   /* a new attack, the script kept */
+                uint32_t k;
+                const uint8_t *w = KINST[P->inst].crossfade ? P->w.mel.h : P->w.mel.m;
+                fm6_note_init(&v->n[0], w, v->note[0], (int32_t)v->vel, 0);
+                if (KINST[P->inst].crossfade)
+                    fm6_note_init(&v->n[1], P->w.mel.o, v->note[1], (int32_t)v->vel, 0);
+                for (k = 0; k < 6u && !KINST[P->inst].crossfade; k++)
+                    v->n[0].base[k] = v->bh[k];
+            }
+        }
+    }
+    if (v->s.left)
+        v->s.left--;
+    if (v->s.coef >= 32768) {
+        v->s.cur = v->s.to;
+        v->s.curd = v->s.tod;
+    } else {
+        int32_t dc = v->s.to - v->s.cur, dd = v->s.tod - v->s.curd;
+        v->s.cur = dc > -64 && dc < 64 ? v->s.to : v->s.cur + mulq15(dc, v->s.coef);
+        v->s.curd = dd > -64 && dd < 64 ? v->s.tod : v->s.curd + mulq15(dd, v->s.coef);
+    }
+    if (v->s.vib && v->s.len) {          /* up to +-35 cents at 6 Hz, growing over the segment */
+        int32_t depth = 35 * KV_CENT / v->s.len * (int32_t)(v->s.len - v->s.left);
+        v->s.ph += (uint32_t)(((uint64_t)60u << 32) * FM6_N / (10u * FS));
+        v->s.ov = mulq15(depth, sin32(v->s.ph));
+    } else {
+        v->s.ov = 0;
+    }
+}
+
 /* one voice over one block, added into acc (Q24 x gain) */
 static int32_t bufa[FM6_N], bufb[FM6_N];
 static const int32_t ZERO6[6] = {0, 0, 0, 0, 0, 0};
@@ -789,7 +891,10 @@ static void render_voice(kv_voice_t *v, float *acc, float gain, int32_t gco)
     else
         v->dtet = v->dtet_t;
     v->rt = v->rt > -8 && v->rt < 8 ? 0 : v->rt - (v->rt >> 2);   /* a retune's step: gone in ~12 ms, no click */
-    logf = FM6_LOGF0 + v->pitch + (v->dtet ? mulq15(v->dtet, P->tw) : 0) + v->rt + vibrato(P, v);
+    if (v->s.on || v->s.cur || v->s.curd || v->s.ov)
+        orn_step(P, v);
+    logf = FM6_LOGF0 + v->pitch + (v->dtet ? mulq15(v->dtet, P->tw) : 0) + v->rt + vibrato(P, v) + v->s.cur +
+           (v->s.curd ? mulq15(v->s.curd, P->tw) : 0) + v->s.ov;
     if (KINST[P->inst].crossfade) {
         const uint8_t *wh = P->w.mel.h, *wo = P->w.mel.o;
         int32_t gh = SINE[256 - (mq >> 7)], go = SINE[mq >> 7];
@@ -825,13 +930,15 @@ static void render_voice(kv_voice_t *v, float *acc, float gain, int32_t gco)
         v->on = 0;
 }
 
-void kv_render(float *out, uint32_t n)
+void kv_render(float *out, uint32_t n) { kv_render_fx(out, 0, n); }
+
+void kv_render_fx(float *out, float *wet_out, uint32_t n)
 {
     static float fbuf[FM6_N];
     uint32_t off, i, p;
     for (off = 0; off + FM6_N <= n; off += FM6_N) {
-        float *acc = out + off;
-        float gain[KV_PARTS];
+        float *acc = out + off, *wet = wet_out ? wet_out + off : 0;
+        float gain[KV_PARTS], send[KV_PARTS];
         int32_t gco[KV_PARTS];
         uint32_t live = 0, plive[KV_PARTS] = {0};
         while (evq_r != evq_w) {         /* the main loop's events */
@@ -849,7 +956,7 @@ void kv_render(float *out, uint32_t n)
             gco[p] = 0;
             if (!P->used)
                 continue;
-            m = P->morph_target + kv_morph_mod;          /* the morph, smoothed (~15 ms) */
+            m = (kv_morph_force >= 0 ? kv_morph_force : P->morph_target) + kv_morph_mod;   /* smoothed (~15 ms) */
             m = m < 0 ? 0 : m > KV_MORPH_MAX ? KV_MORPH_MAX : m;
             m = m * 32768 / KV_MORPH_MAX;
             if (m - P->morph_q15 > -20 && m - P->morph_q15 < 20)
@@ -869,24 +976,31 @@ void kv_render(float *out, uint32_t n)
                 gco[p] = glide_coef(P);
             gain[p] = 0.25f / 16777216.0f * (float)P->gain_q12 * (1.0f / 4096.0f) *
                       (is_kit(P) ? 1.0f : (float)KINST[P->inst].gain * (1.0f / 4096.0f));
+            send[p] = (float)P->send_q12 * (1.0f / 4096.0f);
         }
         for (i = 0; i < FM6_N; i++)
             acc[i] = 0.0f;
+        if (wet)
+            for (i = 0; i < FM6_N; i++)
+                wet[i] = 0.0f;
         cost = 0;
         for (i = 0; i < KV_VOICES; i++) {
             kv_voice_t *v = &vc[i];
             if (!v->on)
                 continue;
             p = v->part;
-            if (pt[p].fading) {          /* a part being reassigned fades out over this block */
+            if (pt[p].fading || (wet && send[p] > 0.0f)) {   /* fading out over this block; or sent to the reverb */
                 uint32_t j;
-                float fade = 1.0f;
+                float fade = 1.0f, step = pt[p].fading ? 1.0f / FM6_N : 0.0f, s = wet ? send[p] : 0.0f;
                 for (j = 0; j < FM6_N; j++)
                     fbuf[j] = 0.0f;
                 render_voice(v, fbuf, gain[p], gco[p]);
                 for (j = 0; j < FM6_N; j++) {
-                    acc[j] += fbuf[j] * fade;
-                    fade -= 1.0f / FM6_N;
+                    float x = fbuf[j] * fade;
+                    acc[j] += x;
+                    if (s > 0.0f)
+                        wet[j] += x * s;
+                    fade -= step;
                 }
             } else {
                 render_voice(v, acc, gain[p], gco[p]);

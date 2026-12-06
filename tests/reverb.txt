@@ -1,0 +1,122 @@
+# Kochekche Phase 7: the reverb. ENV on Play: the Reverb screen.
+#   ./build.sh --host && app/build/host/kochekche_host tests/reverb.txt OUT
+# rv_rt: the decay time now (ms); rv_e1: the first slapback's level x 1000; rv_peak: the return's peak x 1e6;
+# rv_run / rv_idle: blocks processed / rested. reverb_salon.wav: a short note into SALON (tools/rt60.py measures it).
+wait 300
+tap FX
+wait 300
+expect screen 1
+expect rv_type 4
+tap ENV
+wait 50
+expect screen 13
+shot 1-reverb-auto.png
+# ---- SALON: 1.8 .. 2.5 s
+turn SELECT -2
+wait 30
+expect rv_type 2
+wait 800
+expect rv_rt >2200
+expect rv_rt <2600
+expect rv_e1 0
+shot 2-salon.png
+wav reverb_salon.wav
+key 7 down 120
+wait 250
+key 7 up
+wait 300
+expect rv_peak >1000
+wait 3500
+wavstop
+# ---- the tail rings out: it is still there 1 s after the note
+key 9 down 110
+wait 400
+key 9 up
+wait 1000
+expect rv_peak >100
+# ---- ACIK HAVA: short, the slapbacks, DISTANCE (K2) moves them
+turn SELECT -1
+wait 800
+expect rv_type 1
+expect rv_rt <900
+expect rv_e1 >400
+shot 3-acik-hava.png
+turn K2 25
+wait 20
+turn K2 25
+wait 800
+shot 4-acik-hava-far.png
+wav reverb_acik.wav
+key 7 down 120
+wait 60
+key 7 up
+wait 1500
+wavstop
+# ---- RADYO: short, bright (other lines: faded over)
+turn SELECT 2
+wait 800
+expect rv_type 3
+expect rv_rt <1500
+expect rv_e1 0
+key 11 down 110
+wait 200
+key 11 up
+wait 300
+expect rv_peak >100
+shot 5-radyo.png
+# ---- AUTO: ACIK HAVA at Halk, SALON at Orkestra (K4)
+turn SELECT 1
+wait 50
+expect rv_type 4
+turn K4 -50
+wait 20
+turn K4 -50
+wait 1500
+expect rv_rt <1300
+expect rv_e1 >300
+turn K4 50
+wait 20
+turn K4 50
+wait 1500
+expect rv_rt >1800
+expect rv_e1 <30
+# ---- the sends page (LFO)
+tap LFO
+wait 50
+shot 6-sends.png
+turn K3 -10
+wait 30
+tap LFO
+wait 50
+# ---- at rest: nothing in, the tail gone: not run
+wait 6000
+expect rv_idle >100
+# ---- the sequencer: the tail rings out after the stop
+tap ENV
+wait 50
+tap SEQ
+wait 100
+expect screen 6
+tap PLAY
+wait 3000
+tap PLAY
+wait 250
+expect sq_playing 0
+expect rv_peak >10
+tap HOME
+wait 50
+# ---- OFF: the return fades, then rests
+tap ENV
+wait 50
+turn SELECT -4
+wait 50
+expect rv_type 0
+wait 5000
+expect rv_peak 0
+shot 7-off.png
+turn SELECT 4
+wait 50
+expect rv_type 4
+tap ENV
+wait 50
+expect screen 1

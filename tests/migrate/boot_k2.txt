@@ -1,0 +1,4 @@
+wait 2500
+expect octave 2
+expect set_orn >0
+expect rv_type 2

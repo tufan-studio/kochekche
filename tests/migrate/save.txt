@@ -1,0 +1,23 @@
+wait 300
+tap FX
+wait 200
+tap OCT+
+tap OCT+
+tap FX
+wait 100
+turn K1 8
+wait 100
+tap FX
+wait 100
+tap ENV
+wait 100
+turn SELECT -2
+wait 100
+tap ENV
+wait 100
+tap SAVE
+wait 300
+expect octave 2
+expect set_orn >0
+expect rv_type 2
+flash_dump out:img.bin
